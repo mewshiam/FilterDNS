@@ -517,7 +517,7 @@ impl FilterDnsApp {
             .frame(
                 egui::Frame::new()
                     .fill(p.surface)
-                    .stroke(Stroke::new(1.0, p.border))
+                    .stroke(Stroke::new(1.0_f32, p.border))
                     .inner_margin(egui::Margin::symmetric(16, 8)),
             )
             .show(ctx, |ui| {
@@ -608,7 +608,7 @@ impl FilterDnsApp {
                                 RichText::new("Run as Admin").size(11.0).color(p.amber),
                             )
                             .fill(p.amber_soft)
-                            .stroke(Stroke::new(1.0, p.amber.linear_multiply(0.35)))
+                            .stroke(Stroke::new(1.0_f32, p.amber.linear_multiply(0.35)))
                             .corner_radius(CornerRadius::same(10));
                             if ui
                                 .add(btn)
@@ -635,7 +635,7 @@ impl FilterDnsApp {
             .frame(
                 egui::Frame::new()
                     .fill(p.surface)
-                    .stroke(Stroke::new(1.0, p.border))
+                    .stroke(Stroke::new(1.0_f32, p.border))
                     .inner_margin(egui::Margin::symmetric(10, 14)),
             )
             .show(ctx, |ui| {
@@ -682,7 +682,7 @@ impl FilterDnsApp {
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     egui::Frame::new()
                         .fill(p.surface_alt)
-                        .stroke(Stroke::new(1.0, p.border))
+                        .stroke(Stroke::new(1.0_f32, p.border))
                         .corner_radius(CornerRadius::same(9))
                         .inner_margin(egui::Margin::same(10))
                         .show(ui, |ui| {
@@ -735,7 +735,7 @@ impl eframe::App for FilterDnsApp {
                 .frame(
                     egui::Frame::new()
                         .fill(p.amber_soft)
-                        .stroke(Stroke::new(1.0, p.amber.linear_multiply(0.4)))
+                        .stroke(Stroke::new(1.0_f32, p.amber.linear_multiply(0.4)))
                         .inner_margin(egui::Margin::symmetric(16, 6)),
                 )
                 .show(ctx, |ui| {
@@ -768,7 +768,7 @@ impl eframe::App for FilterDnsApp {
                 .frame(
                     egui::Frame::new()
                         .fill(p.surface)
-                        .stroke(Stroke::new(1.0, p.border))
+                        .stroke(Stroke::new(1.0_f32, p.border))
                         .inner_margin(egui::Margin::symmetric(16, 4)),
                 )
                 .show(ctx, |ui| {
@@ -789,7 +789,7 @@ impl eframe::App for FilterDnsApp {
                         .frame(
                             egui::Frame::new()
                                 .fill(p.surface)
-                                .stroke(Stroke::new(1.0, p.border))
+                                .stroke(Stroke::new(1.0_f32, p.border))
                                 .inner_margin(egui::Margin::same(14)),
                         )
                         .show(ctx, |ui| {
@@ -913,7 +913,7 @@ impl FilterDnsApp {
             CustomDnsAction::None => {}
             CustomDnsAction::Added(srv) => {
                 let name = srv.name.clone();
-                self.config.custom_servers.push(srv);
+                self.config.custom_servers.push(*srv);
                 let _ = save_config(&self.config);
                 self.set_status(format!("Added custom DNS '{name}'."), false);
             }

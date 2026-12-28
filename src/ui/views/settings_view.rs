@@ -40,7 +40,7 @@ pub fn show_settings_view(
         // Appearance & Scanner Preferences
         egui::Frame::new()
             .fill(palette.surface)
-            .stroke(Stroke::new(1.0, palette.border))
+            .stroke(Stroke::new(1.0_f32, palette.border))
             .corner_radius(CornerRadius::same(10))
             .inner_margin(egui::Margin::same(16))
             .show(ui, |ui| {
@@ -110,7 +110,7 @@ pub fn show_settings_view(
         let active = config.active_region();
         egui::Frame::new()
             .fill(palette.surface)
-            .stroke(Stroke::new(1.0, palette.border))
+            .stroke(Stroke::new(1.0_f32, palette.border))
             .corner_radius(CornerRadius::same(10))
             .inner_margin(egui::Margin::same(16))
             .show(ui, |ui| {

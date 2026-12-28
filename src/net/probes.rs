@@ -17,9 +17,14 @@ use crate::model::dns_server::{DohConfig, DotConfig};
 
 static TLS_INIT: Once = Once::new();
 
+#[allow(deprecated)]
+fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
 pub fn init_tls_provider() {
     TLS_INIT.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = ring_provider().install_default();
     });
 }
 
@@ -27,7 +32,9 @@ pub fn build_tls_config(alpn: &[&[u8]]) -> Arc<ClientConfig> {
     init_tls_provider();
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let mut cfg = ClientConfig::builder()
+    let mut cfg = ClientConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .expect("ring supports TLS 1.2 and 1.3")
         .with_root_certificates(roots)
         .with_no_client_auth();
     cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();

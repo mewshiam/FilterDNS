@@ -27,7 +27,7 @@ pub fn verdict_pill(ui: &mut Ui, verdict: BypassVerdict, p: &Palette) -> Respons
         painter.rect_stroke(
             rect,
             CornerRadius::same(11),
-            Stroke::new(1.0, fg.linear_multiply(0.32)),
+            Stroke::new(1.0_f32, fg.linear_multiply(0.32)),
             egui::StrokeKind::Inside,
         );
         let dot_center = rect.left_center() + vec2(10.0, 0.0);
@@ -59,7 +59,7 @@ pub fn protocol_chip(ui: &mut Ui, label: &str, status: Option<TransportStatus>, 
             painter.rect_stroke(
                 rect,
                 CornerRadius::same(4),
-                Stroke::new(1.0, p.border),
+                Stroke::new(1.0_f32, p.border),
                 egui::StrokeKind::Inside,
             );
         }
@@ -124,7 +124,7 @@ pub fn metric_card(
 ) {
     egui::Frame::new()
         .fill(p.surface)
-        .stroke(Stroke::new(1.0, p.border))
+        .stroke(Stroke::new(1.0_f32, p.border))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(egui::Margin::symmetric(14, 12))
         .show(ui, |ui| {

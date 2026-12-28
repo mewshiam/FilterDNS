@@ -137,29 +137,29 @@ pub fn apply_theme(ctx: &Context, mode: ThemeMode) {
     visuals.extreme_bg_color = p.surface_alt;
     visuals.faint_bg_color = p.surface_alt;
     visuals.override_text_color = Some(p.text);
-    visuals.window_stroke = Stroke::new(1.0, p.border);
+    visuals.window_stroke = Stroke::new(1.0_f32, p.border);
     visuals.window_corner_radius = CornerRadius::same(10);
     visuals.selection.bg_fill = p.accent_soft;
-    visuals.selection.stroke = Stroke::new(1.0, p.accent);
+    visuals.selection.stroke = Stroke::new(1.0_f32, p.accent);
 
     visuals.widgets.noninteractive.bg_fill = p.surface;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.text);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.border);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.text);
     visuals.widgets.noninteractive.corner_radius = CornerRadius::same(6);
 
     visuals.widgets.inactive.bg_fill = p.surface_alt;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.text);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
 
     visuals.widgets.hovered.bg_fill = p.hover;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, p.accent);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, p.text);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.accent);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.text);
     visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
 
     visuals.widgets.active.bg_fill = p.accent_soft;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, p.accent);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0, p.text);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.accent);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, p.text);
     visuals.widgets.active.corner_radius = CornerRadius::same(6);
 
     let mut style = (*ctx.style()).clone();

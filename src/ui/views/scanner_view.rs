@@ -151,7 +151,7 @@ pub fn show_scanner_view(
     // Toolbar card
     egui::Frame::new()
         .fill(palette.surface)
-        .stroke(Stroke::new(1.0, palette.border))
+        .stroke(Stroke::new(1.0_f32, palette.border))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(egui::Margin::symmetric(12, 9))
         .show(ui, |ui| {
@@ -185,7 +185,7 @@ pub fn show_scanner_view(
                     let btn = egui::Button::new(RichText::new(f.label()).size(11.5).color(txt))
                         .fill(fill)
                         .stroke(if active {
-                            Stroke::new(1.0, palette.accent.linear_multiply(0.5))
+                            Stroke::new(1.0_f32, palette.accent.linear_multiply(0.5))
                         } else {
                             Stroke::NONE
                         })
@@ -292,7 +292,7 @@ pub fn show_scanner_view(
     // Main table card
     egui::Frame::new()
         .fill(palette.surface)
-        .stroke(Stroke::new(1.0, palette.border))
+        .stroke(Stroke::new(1.0_f32, palette.border))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(egui::Margin::same(6))
         .show(ui, |ui| {

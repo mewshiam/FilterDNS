@@ -52,7 +52,7 @@ pub fn show_proxy_view(
     // Control Card
     egui::Frame::new()
         .fill(palette.surface)
-        .stroke(Stroke::new(1.0, if running { palette.teal } else { palette.border }))
+        .stroke(Stroke::new(1.0_f32, if running { palette.teal } else { palette.border }))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(egui::Margin::same(16))
         .show(ui, |ui| {
@@ -209,7 +209,7 @@ pub fn show_proxy_view(
     // Live Query Feed
     egui::Frame::new()
         .fill(palette.surface)
-        .stroke(Stroke::new(1.0, palette.border))
+        .stroke(Stroke::new(1.0_f32, palette.border))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(egui::Margin::same(10))
         .show(ui, |ui| {

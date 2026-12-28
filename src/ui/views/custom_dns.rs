@@ -103,7 +103,7 @@ impl CustomDnsDraft {
 
 pub enum CustomDnsAction {
     None,
-    Added(DnsServer),
+    Added(Box<DnsServer>),
     Deleted(String),
     ImportJson,
     ExportJson,
@@ -146,7 +146,7 @@ pub fn show_custom_dns_view(
     // Add form
     egui::Frame::new()
         .fill(palette.surface)
-        .stroke(Stroke::new(1.0, palette.border))
+        .stroke(Stroke::new(1.0_f32, palette.border))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(egui::Margin::same(16))
         .show(ui, |ui| {
@@ -195,7 +195,7 @@ pub fn show_custom_dns_view(
             .corner_radius(CornerRadius::same(7));
             if ui.add(btn).clicked() {
                 if let Some(srv) = draft.build_server() {
-                    action = CustomDnsAction::Added(srv);
+                    action = CustomDnsAction::Added(Box::new(srv));
                 }
             }
         });
@@ -205,7 +205,7 @@ pub fn show_custom_dns_view(
     // Existing custom entries
     egui::Frame::new()
         .fill(palette.surface)
-        .stroke(Stroke::new(1.0, palette.border))
+        .stroke(Stroke::new(1.0_f32, palette.border))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(egui::Margin::same(14))
         .show(ui, |ui| {
