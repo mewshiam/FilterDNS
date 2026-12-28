@@ -1,0 +1,39 @@
+[package]
+name = "filterdns"
+version = "0.1.0"
+edition = "2021"
+authors = ["mewshiam"]
+description = "Native Rust DNS Jumper & censorship-bypass scanner with built-in local DoH/DoT proxy"
+license = "MIT"
+repository = "https://github.com/mewshiam/FilterDNS"
+
+[lib]
+name = "filterdns"
+path = "src/lib.rs"
+
+[[bin]]
+name = "filterdns"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "persistence"] }
+egui = "0.31"
+egui_extras = "0.31"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "io-util"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "0.26"
+hyper = { version = "1", features = ["client", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http = "1"
+http-body-util = "0.1"
+bytes = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+directories = "6"
+rfd = "0.15"
+
+[profile.release]
+lto = "thin"
+strip = true
+opt-level = "s"

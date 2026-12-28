@@ -1,0 +1,968 @@
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
+
+use egui::{CornerRadius, RichText, Stroke};
+use tokio::runtime::Handle;
+use tokio::sync::{mpsc, watch};
+
+use crate::model::dns_server::{builtin_servers, DnsServer};
+use crate::model::scan::{
+    BypassVerdict, RecommendedApply, ScanConfig, ScanEvent, ServerScanResult,
+};
+use crate::model::settings::{
+    clear_rollback, load_config, load_rollback, save_config, save_rollback, AppConfig,
+    RollbackState, ThemeMode,
+};
+use crate::net::scanner::run_scan;
+use crate::proxy::server::{
+    LiveUpstreamForwarder, LocalDnsProxy, ProxyHandle, ProxyStats, UpstreamForwarder,
+    UpstreamTarget,
+};
+use crate::sys::{default_manager, NetworkAdapter, SystemDnsManager};
+use crate::ui::theme::{apply_theme, configure_fonts, Palette};
+use crate::ui::views::custom_dns::{show_custom_dns_view, CustomDnsAction, CustomDnsDraft};
+use crate::ui::views::proxy_view::{show_proxy_view, ProxyAction};
+use crate::ui::views::scanner_view::{
+    show_inspector_drawer, show_scanner_view, ScanFilter, ScannerAction, SortColumn,
+};
+use crate::ui::views::settings_view::show_settings_view;
+use crate::ui::widgets::status_dot;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NavTab {
+    Scanner,
+    Proxy,
+    CustomDns,
+    Settings,
+}
+
+enum ProxyCmdResult {
+    Started(ProxyHandle),
+    StartError(String),
+    Stopped,
+}
+
+pub struct FilterDnsApp {
+    rt: Handle,
+    sys: Box<dyn SystemDnsManager>,
+    is_elevated: bool,
+    config: AppConfig,
+    palette: Palette,
+    active_tab: NavTab,
+
+    // System adapters
+    adapters: Vec<NetworkAdapter>,
+    selected_adapter: Option<String>,
+    stale_rollback: Option<RollbackState>,
+    active_proxy_rollback: Option<RollbackState>,
+
+    // Server catalog & scan state
+    builtin_servers: Vec<DnsServer>,
+    results: HashMap<String, ServerScanResult>,
+    scanning: bool,
+    scan_completed: usize,
+    scan_rx: Option<mpsc::UnboundedReceiver<ScanEvent>>,
+    scan_cancel_tx: Option<watch::Sender<bool>>,
+    filter: ScanFilter,
+    search: String,
+    sort_col: SortColumn,
+    sort_asc: bool,
+    selected_server_id: Option<String>,
+
+    // Local Proxy state
+    proxy_stats: Arc<ProxyStats>,
+    proxy_handle: Option<ProxyHandle>,
+    proxy_starting: bool,
+    proxy_cmd_rx: Option<mpsc::UnboundedReceiver<ProxyCmdResult>>,
+    proxy_primary_id: String,
+    proxy_failover_id: Option<String>,
+
+    // Custom DNS editor
+    custom_draft: CustomDnsDraft,
+
+    // Settings region editor buffers
+    censored_text: String,
+    sanction_text: String,
+    sinkhole_text: String,
+    block_sigs_text: String,
+
+    // Status feedback toast
+    status_msg: Option<(String, bool)>,
+}
+
+impl FilterDnsApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, rt: Handle) -> Self {
+        let config = load_config();
+        let palette = Palette::for_mode(config.theme);
+        configure_fonts(&cc.egui_ctx);
+        apply_theme(&cc.egui_ctx, config.theme);
+
+        let sys = default_manager();
+        let is_elevated = sys.is_elevated();
+        let adapters = sys.list_adapters().unwrap_or_default();
+        let selected_adapter = adapters
+            .iter()
+            .find(|a| a.status.eq_ignore_ascii_case("Up"))
+            .or_else(|| adapters.first())
+            .map(|a| a.name.clone());
+
+        let stale_rollback = load_rollback();
+        let active_region = config.active_region();
+
+        Self {
+            rt,
+            sys,
+            is_elevated,
+            censored_text: active_region.censored_domains.join(", "),
+            sanction_text: active_region.sanction_domains.join(", "),
+            sinkhole_text: active_region.sinkhole_prefixes.join(", "),
+            block_sigs_text: active_region.http_block_signatures.join(", "),
+            config,
+            palette,
+            active_tab: NavTab::Scanner,
+            adapters,
+            selected_adapter,
+            stale_rollback,
+            active_proxy_rollback: None,
+            builtin_servers: builtin_servers(),
+            results: HashMap::new(),
+            scanning: false,
+            scan_completed: 0,
+            scan_rx: None,
+            scan_cancel_tx: None,
+            filter: ScanFilter::All,
+            search: String::new(),
+            sort_col: SortColumn::Score,
+            sort_asc: false,
+            selected_server_id: None,
+            proxy_stats: Arc::new(ProxyStats::new()),
+            proxy_handle: None,
+            proxy_starting: false,
+            proxy_cmd_rx: None,
+            proxy_primary_id: "cloudflare".into(),
+            proxy_failover_id: Some("quad9".into()),
+            custom_draft: CustomDnsDraft::default(),
+            status_msg: None,
+        }
+    }
+
+    fn all_servers(&self) -> Vec<DnsServer> {
+        let mut all = self.builtin_servers.clone();
+        all.extend(self.config.custom_servers.iter().cloned());
+        all
+    }
+
+    fn find_server(&self, id: &str) -> Option<DnsServer> {
+        self.builtin_servers
+            .iter()
+            .chain(self.config.custom_servers.iter())
+            .find(|s| s.id == id)
+            .cloned()
+    }
+
+    fn sync_region_text_buffers(&mut self) {
+        let r = self.config.active_region();
+        self.censored_text = r.censored_domains.join(", ");
+        self.sanction_text = r.sanction_domains.join(", ");
+        self.sinkhole_text = r.sinkhole_prefixes.join(", ");
+        self.block_sigs_text = r.http_block_signatures.join(", ");
+    }
+
+    fn set_status(&mut self, msg: impl Into<String>, is_err: bool) {
+        self.status_msg = Some((msg.into(), is_err));
+    }
+
+    fn refresh_adapters(&mut self) {
+        match self.sys.list_adapters() {
+            Ok(list) => {
+                if self.selected_adapter.is_none()
+                    || !list.iter().any(|a| Some(&a.name) == self.selected_adapter.as_ref())
+                {
+                    self.selected_adapter = list
+                        .iter()
+                        .find(|a| a.status.eq_ignore_ascii_case("Up"))
+                        .or_else(|| list.first())
+                        .map(|a| a.name.clone());
+                }
+                self.adapters = list;
+            }
+            Err(e) => self.set_status(format!("Adapter refresh failed: {e}"), true),
+        }
+    }
+
+    fn current_adapter(&self) -> Option<&NetworkAdapter> {
+        let name = self.selected_adapter.as_deref()?;
+        self.adapters.iter().find(|a| a.name == name)
+    }
+
+    fn start_scan(&mut self) {
+        let servers = self.all_servers();
+        let region = self.config.active_region();
+        let test_sanction = !region.sanction_domains.is_empty();
+        let cfg = ScanConfig {
+            region,
+            timeout_ms: self.config.scan_timeout_ms,
+            concurrency: self.config.scan_concurrency,
+            enable_e2e_verify: self.config.enable_e2e_verify,
+            test_sanction_domains: test_sanction,
+        };
+
+        self.results.clear();
+        for s in &servers {
+            self.results
+                .insert(s.id.clone(), ServerScanResult::pending(s.id.clone()));
+        }
+
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        self.scan_rx = Some(rx);
+        self.scan_cancel_tx = Some(cancel_tx);
+        self.scanning = true;
+        self.scan_completed = 0;
+        self.set_status(format!("Scanning {} DNS servers...", servers.len()), false);
+
+        self.rt.spawn(run_scan(servers, cfg, tx, cancel_rx));
+    }
+
+    fn cancel_scan(&mut self) {
+        if let Some(tx) = self.scan_cancel_tx.take() {
+            let _ = tx.send(true);
+        }
+        self.scanning = false;
+        self.set_status("Scan cancelled.", false);
+    }
+
+    fn poll_async(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &mut self.scan_rx {
+            let mut finished = false;
+            while let Ok(evt) = rx.try_recv() {
+                match evt {
+                    ScanEvent::ServerStarted(_) => {}
+                    ScanEvent::ServerFinished(res) => {
+                        self.scan_completed += 1;
+                        self.results.insert(res.server_id.clone(), res);
+                    }
+                    ScanEvent::AllFinished => {
+                        finished = true;
+                    }
+                }
+            }
+            if finished {
+                self.scanning = false;
+                self.scan_rx = None;
+                self.scan_cancel_tx = None;
+                let bypass = self
+                    .results
+                    .values()
+                    .filter(|r| {
+                        matches!(
+                            r.verdict,
+                            BypassVerdict::FullBypass
+                                | BypassVerdict::SmartDnsBypass
+                                | BypassVerdict::EncryptedOnlyBypass
+                        )
+                    })
+                    .count();
+                self.set_status(
+                    format!("Scan complete — {bypass} working bypass server(s) found."),
+                    false,
+                );
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(80));
+            }
+        }
+
+        if let Some(rx) = &mut self.proxy_cmd_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.proxy_starting = false;
+                self.proxy_cmd_rx = None;
+                match res {
+                    ProxyCmdResult::Started(handle) => {
+                        let addr = handle.local_addr;
+                        self.proxy_handle = Some(handle);
+                        if self.config.proxy_apply_to_adapter && addr.port() == 53 {
+                            if let Some(adapter) = self.current_adapter().cloned() {
+                                let rb = RollbackState {
+                                    adapter_name: adapter.name.clone(),
+                                    was_dhcp: adapter.is_dhcp,
+                                    previous_servers: adapter.dns_servers.clone(),
+                                };
+                                match self.sys.apply_plain_dns(&adapter.name, "127.0.0.1", None) {
+                                    Ok(()) => {
+                                        let _ = save_rollback(&rb);
+                                        self.active_proxy_rollback = Some(rb);
+                                        self.refresh_adapters();
+                                        self.set_status(
+                                            format!("Local proxy active on {addr} & applied to {}", adapter.name),
+                                            false,
+                                        );
+                                    }
+                                    Err(e) => {
+                                        self.set_status(
+                                            format!("Proxy listening on {addr}, but adapter apply failed: {e}"),
+                                            true,
+                                        );
+                                    }
+                                }
+                            }
+                        } else {
+                            self.set_status(format!("Local proxy listening on {addr}"), false);
+                        }
+                    }
+                    ProxyCmdResult::StartError(e) => {
+                        self.set_status(format!("Proxy start failed: {e}"), true);
+                    }
+                    ProxyCmdResult::Stopped => {
+                        self.restore_proxy_rollback();
+                        self.set_status("Local proxy stopped.", false);
+                    }
+                }
+            }
+        }
+
+        if self.proxy_stats.running.load(Ordering::Relaxed) || self.proxy_starting {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
+    fn apply_server_plain(&mut self, server_id: &str) {
+        let Some(adapter) = self.selected_adapter.clone() else {
+            self.set_status("No network adapter selected.", true);
+            return;
+        };
+        let Some(srv) = self.find_server(server_id) else {
+            return;
+        };
+        match self
+            .sys
+            .apply_plain_dns(&adapter, &srv.primary_ip, srv.secondary_ip.as_deref())
+        {
+            Ok(()) => {
+                self.refresh_adapters();
+                self.set_status(format!("Applied {} ({}) to {adapter}", srv.name, srv.primary_ip), false);
+            }
+            Err(e) => self.set_status(e, true),
+        }
+    }
+
+    fn apply_server_doh(&mut self, server_id: &str) {
+        let Some(adapter) = self.selected_adapter.clone() else {
+            self.set_status("No network adapter selected.", true);
+            return;
+        };
+        let Some(srv) = self.find_server(server_id) else {
+            return;
+        };
+        let Some(doh) = &srv.doh else {
+            self.apply_server_plain(server_id);
+            return;
+        };
+        match self.sys.apply_doh_dns(
+            &adapter,
+            &srv.primary_ip,
+            &doh.template_url,
+            srv.secondary_ip.as_deref(),
+        ) {
+            Ok(()) => {
+                self.refresh_adapters();
+                self.set_status(
+                    format!("Applied Win11 DoH {} ({}) to {adapter}", srv.name, doh.template_url),
+                    false,
+                );
+            }
+            Err(e) => self.set_status(e, true),
+        }
+    }
+
+    fn apply_best(&mut self) {
+        let best = self
+            .results
+            .values()
+            .filter(|r| {
+                matches!(
+                    r.verdict,
+                    BypassVerdict::FullBypass
+                        | BypassVerdict::SmartDnsBypass
+                        | BypassVerdict::EncryptedOnlyBypass
+                )
+            })
+            .max_by_key(|r| (r.verdict.rank(), r.score))
+            .cloned();
+
+        let Some(best) = best else {
+            self.set_status("Run a scan first to detect the best bypass server.", true);
+            return;
+        };
+
+        match best.recommended {
+            RecommendedApply::LocalProxy => self.start_proxy_with(&best.server_id),
+            RecommendedApply::Win11DoH => self.apply_server_doh(&best.server_id),
+            _ => self.apply_server_plain(&best.server_id),
+        }
+    }
+
+    fn target_from_server(server: &DnsServer) -> Option<UpstreamTarget> {
+        if let Some(doh) = &server.doh {
+            Some(UpstreamTarget::DoH(doh.clone()))
+        } else {
+            server.dot.as_ref().map(|dot| UpstreamTarget::DoT(dot.clone()))
+        }
+    }
+
+    fn start_proxy_with(&mut self, server_id: &str) {
+        self.proxy_primary_id = server_id.to_string();
+        self.active_tab = NavTab::Proxy;
+        self.start_proxy();
+    }
+
+    fn start_proxy(&mut self) {
+        if self.proxy_handle.is_some() || self.proxy_starting {
+            return;
+        }
+        let bind: SocketAddr = match self.config.proxy_bind_addr.trim().parse() {
+            Ok(a) => a,
+            Err(e) => {
+                self.set_status(format!("Invalid bind address: {e}"), true);
+                return;
+            }
+        };
+        let Some(primary_srv) = self.find_server(&self.proxy_primary_id) else {
+            self.set_status("Selected primary upstream not found.", true);
+            return;
+        };
+        let Some(primary_target) = Self::target_from_server(&primary_srv) else {
+            self.set_status("Primary upstream has no DoH/DoT config.", true);
+            return;
+        };
+        let failover_target = self
+            .proxy_failover_id
+            .as_deref()
+            .and_then(|id| self.find_server(id))
+            .and_then(|s| Self::target_from_server(&s));
+
+        let forwarder: Arc<dyn UpstreamForwarder> = Arc::new(LiveUpstreamForwarder::new(
+            primary_target,
+            failover_target,
+            Duration::from_millis(self.config.scan_timeout_ms.max(2500)),
+        ));
+        let stats = self.proxy_stats.clone();
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.proxy_cmd_rx = Some(rx);
+        self.proxy_starting = true;
+        self.rt.spawn(async move {
+            match LocalDnsProxy::start(bind, forwarder, stats).await {
+                Ok(handle) => {
+                    let _ = tx.send(ProxyCmdResult::Started(handle));
+                }
+                Err(e) => {
+                    let _ = tx.send(ProxyCmdResult::StartError(e));
+                }
+            }
+        });
+    }
+
+    fn stop_proxy(&mut self) {
+        let Some(handle) = self.proxy_handle.take() else {
+            return;
+        };
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.proxy_cmd_rx = Some(rx);
+        self.rt.spawn(async move {
+            handle.stop().await;
+            let _ = tx.send(ProxyCmdResult::Stopped);
+        });
+    }
+
+    fn restore_rollback_state(&mut self, rb: &RollbackState) {
+        let res = if rb.was_dhcp || rb.previous_servers.is_empty() {
+            self.sys.restore_dhcp(&rb.adapter_name)
+        } else {
+            let primary = rb.previous_servers[0].as_str();
+            let secondary = rb.previous_servers.get(1).map(String::as_str);
+            self.sys.apply_plain_dns(&rb.adapter_name, primary, secondary)
+        };
+        match res {
+            Ok(()) => {
+                clear_rollback();
+                self.refresh_adapters();
+                self.set_status(format!("Restored previous DNS on {}", rb.adapter_name), false);
+            }
+            Err(e) => self.set_status(format!("Rollback failed: {e}"), true),
+        }
+    }
+
+    fn restore_proxy_rollback(&mut self) {
+        if let Some(rb) = self.active_proxy_rollback.take() {
+            self.restore_rollback_state(&rb);
+        }
+    }
+
+    fn toggle_theme(&mut self, ctx: &egui::Context) {
+        self.config.theme = match self.config.theme {
+            ThemeMode::Dark => ThemeMode::Light,
+            ThemeMode::Light => ThemeMode::Dark,
+        };
+        self.palette = Palette::for_mode(self.config.theme);
+        apply_theme(ctx, self.config.theme);
+        let _ = save_config(&self.config);
+    }
+
+    fn draw_top_bar(&mut self, ctx: &egui::Context) {
+        let p = self.palette;
+        egui::TopBottomPanel::top("top_bar")
+            .exact_height(52.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(p.surface)
+                    .stroke(Stroke::new(1.0, p.border))
+                    .inner_margin(egui::Margin::symmetric(16, 8)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    // Brand
+                    status_dot(ui, p.accent, 5.0);
+                    ui.label(
+                        RichText::new("FilterDNS")
+                            .size(16.0)
+                            .strong()
+                            .color(p.text),
+                    );
+                    ui.label(RichText::new("v0.1").size(10.5).color(p.text_subtle));
+                    ui.separator();
+
+                    // Adapter Selector
+                    let selected_label = self
+                        .selected_adapter
+                        .clone()
+                        .unwrap_or_else(|| "No adapters".into());
+                    egui::ComboBox::from_id_salt("adapter_combo")
+                        .selected_text(selected_label)
+                        .width(156.0)
+                        .show_ui(ui, |ui| {
+                            for ad in &self.adapters {
+                                let label = format!("{} ({})", ad.name, ad.status);
+                                ui.selectable_value(
+                                    &mut self.selected_adapter,
+                                    Some(ad.name.clone()),
+                                    label,
+                                );
+                            }
+                        });
+                    if ui.small_button("Refresh").clicked() {
+                        self.refresh_adapters();
+                    }
+
+                    if let Some(ad) = self.current_adapter() {
+                        ui.label(
+                            RichText::new(ad.display_dns())
+                                .monospace()
+                                .size(11.0)
+                                .color(p.text_muted),
+                        );
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let theme_label = if self.config.theme == ThemeMode::Dark {
+                            "Light"
+                        } else {
+                            "Dark"
+                        };
+                        if ui.small_button(theme_label).clicked() {
+                            self.toggle_theme(ctx);
+                        }
+
+                        if ui.small_button("Restore DHCP").clicked() {
+                            if let Some(ad) = self.selected_adapter.clone() {
+                                match self.sys.restore_dhcp(&ad) {
+                                    Ok(()) => {
+                                        clear_rollback();
+                                        self.refresh_adapters();
+                                        self.set_status(format!("Restored DHCP on {ad}"), false);
+                                    }
+                                    Err(e) => self.set_status(e, true),
+                                }
+                            }
+                        }
+
+                        if ui.small_button("Flush DNS").clicked() {
+                            match self.sys.flush_dns_cache() {
+                                Ok(()) => self.set_status("DNS cache flushed.", false),
+                                Err(e) => self.set_status(e, true),
+                            }
+                        }
+
+                        // Elevation badge
+                        if self.is_elevated {
+                            egui::Frame::new()
+                                .fill(p.emerald_soft)
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(egui::Margin::symmetric(8, 3))
+                                .show(ui, |ui| {
+                                    ui.label(RichText::new("● Admin").size(11.0).color(p.emerald));
+                                });
+                        } else {
+                            let btn = egui::Button::new(
+                                RichText::new("Run as Admin").size(11.0).color(p.amber),
+                            )
+                            .fill(p.amber_soft)
+                            .stroke(Stroke::new(1.0, p.amber.linear_multiply(0.35)))
+                            .corner_radius(CornerRadius::same(10));
+                            if ui
+                                .add(btn)
+                                .on_hover_text("Relaunch elevated to modify Windows DNS or bind port 53")
+                                .clicked()
+                            {
+                                if let Err(e) = self.sys.relaunch_elevated() {
+                                    self.set_status(e, true);
+                                }
+                            }
+                        }
+                    });
+                });
+            });
+    }
+
+    fn draw_nav_rail(&mut self, ctx: &egui::Context) {
+        let p = self.palette;
+        let proxy_running = self.proxy_stats.running.load(Ordering::Relaxed);
+
+        egui::SidePanel::left("nav_rail")
+            .exact_width(188.0)
+            .resizable(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(p.surface)
+                    .stroke(Stroke::new(1.0, p.border))
+                    .inner_margin(egui::Margin::symmetric(10, 14)),
+            )
+            .show(ctx, |ui| {
+                let items = [
+                    (NavTab::Scanner, "Scanner"),
+                    (NavTab::Proxy, "Local Proxy"),
+                    (NavTab::CustomDns, "Custom DNS"),
+                    (NavTab::Settings, "Settings"),
+                ];
+
+                for (tab, label) in items {
+                    let active = self.active_tab == tab;
+                    let fill = if active { p.accent_soft } else { egui::Color32::TRANSPARENT };
+                    let text_col = if active { p.accent } else { p.text_muted };
+                    let resp = egui::Frame::new()
+                        .fill(fill)
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(egui::Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(label)
+                                        .size(13.0)
+                                        .strong()
+                                        .color(text_col),
+                                );
+                                if tab == NavTab::Proxy && proxy_running {
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        status_dot(ui, p.teal, 3.5);
+                                    });
+                                }
+                            });
+                        })
+                        .response
+                        .interact(egui::Sense::click());
+                    if resp.clicked() {
+                        self.active_tab = tab;
+                    }
+                    ui.add_space(4.0);
+                }
+
+                // Bottom pinned status card
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                    egui::Frame::new()
+                        .fill(p.surface_alt)
+                        .stroke(Stroke::new(1.0, p.border))
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(egui::Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            if proxy_running {
+                                ui.horizontal(|ui| {
+                                    status_dot(ui, p.teal, 3.5);
+                                    ui.label(RichText::new("Proxy Active").size(11.5).strong().color(p.teal));
+                                });
+                                ui.label(
+                                    RichText::new(format!("{} queries", self.proxy_stats.total_queries.load(Ordering::Relaxed)))
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(p.text_muted),
+                                );
+                                if ui.small_button("Stop Proxy").clicked() {
+                                    self.stop_proxy();
+                                }
+                            } else {
+                                ui.label(RichText::new("Region").size(10.5).color(p.text_subtle));
+                                ui.label(
+                                    RichText::new(self.config.selected_region_id.label())
+                                        .size(12.5)
+                                        .strong()
+                                        .color(p.text),
+                                );
+                                ui.label(
+                                    RichText::new(format!("{} resolvers loaded", self.all_servers().len()))
+                                        .size(10.5)
+                                        .color(p.text_subtle),
+                                );
+                            }
+                        });
+                });
+            });
+    }
+}
+
+impl eframe::App for FilterDnsApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_async(ctx);
+        let p = self.palette;
+
+        self.draw_top_bar(ctx);
+        self.draw_nav_rail(ctx);
+
+        // Crash-recovery banner if stale rollback.json exists
+        if let Some(rb) = self.stale_rollback.clone() {
+            egui::TopBottomPanel::top("rollback_banner")
+                .frame(
+                    egui::Frame::new()
+                        .fill(p.amber_soft)
+                        .stroke(Stroke::new(1.0, p.amber.linear_multiply(0.4)))
+                        .inner_margin(egui::Margin::symmetric(16, 6)),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Previous session left rollback state for '{}'. Restore previous DNS?",
+                                rb.adapter_name
+                            ))
+                            .size(12.0)
+                            .color(p.amber),
+                        );
+                        if ui.small_button("Restore Now").clicked() {
+                            self.restore_rollback_state(&rb);
+                            self.stale_rollback = None;
+                        }
+                        if ui.small_button("Dismiss").clicked() {
+                            clear_rollback();
+                            self.stale_rollback = None;
+                        }
+                    });
+                });
+        }
+
+        // Bottom toast/status bar
+        if let Some((msg, is_err)) = &self.status_msg {
+            let fg = if *is_err { p.rose } else { p.text_muted };
+            egui::TopBottomPanel::bottom("status_bar")
+                .exact_height(28.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(p.surface)
+                        .stroke(Stroke::new(1.0, p.border))
+                        .inner_margin(egui::Margin::symmetric(16, 4)),
+                )
+                .show(ctx, |ui| {
+                    ui.label(RichText::new(msg).size(11.5).color(fg));
+                });
+        }
+
+        // Right Inspector Drawer (only on Scanner tab when a server is selected)
+        if self.active_tab == NavTab::Scanner {
+            if let Some(sel_id) = self.selected_server_id.clone() {
+                if let Some(srv) = self.find_server(&sel_id) {
+                    let res = self.results.get(&sel_id);
+                    let mut close_drawer = false;
+                    let mut insp_action = ScannerAction::None;
+                    egui::SidePanel::right("inspector_drawer")
+                        .default_width(320.0)
+                        .min_width(270.0)
+                        .frame(
+                            egui::Frame::new()
+                                .fill(p.surface)
+                                .stroke(Stroke::new(1.0, p.border))
+                                .inner_margin(egui::Margin::same(14)),
+                        )
+                        .show(ctx, |ui| {
+                            let (a, c) = show_inspector_drawer(ui, &srv, res, &p);
+                            insp_action = a;
+                            close_drawer = c;
+                        });
+                    if close_drawer {
+                        self.selected_server_id = None;
+                    }
+                    self.handle_scanner_action(insp_action);
+                }
+            }
+        }
+
+        // Main Central Panel
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::same(18)))
+            .show(ctx, |ui| match self.active_tab {
+                NavTab::Scanner => {
+                    let servers = self.all_servers();
+                    let action = show_scanner_view(
+                        ui,
+                        &servers,
+                        &self.results,
+                        self.scanning,
+                        self.scan_completed,
+                        self.config.selected_region_id,
+                        &mut self.filter,
+                        &mut self.search,
+                        &mut self.sort_col,
+                        &mut self.sort_asc,
+                        &self.selected_server_id,
+                        &p,
+                    );
+                    self.handle_scanner_action(action);
+                }
+                NavTab::Proxy => {
+                    let servers = self.all_servers();
+                    let action = show_proxy_view(
+                        ui,
+                        &servers,
+                        &mut self.proxy_primary_id,
+                        &mut self.proxy_failover_id,
+                        &mut self.config.proxy_bind_addr,
+                        &mut self.config.proxy_apply_to_adapter,
+                        &self.proxy_stats,
+                        &p,
+                    );
+                    match action {
+                        ProxyAction::Start => self.start_proxy(),
+                        ProxyAction::Stop => self.stop_proxy(),
+                        ProxyAction::None => {}
+                    }
+                }
+                NavTab::CustomDns => {
+                    let action = show_custom_dns_view(
+                        ui,
+                        &self.config.custom_servers,
+                        &mut self.custom_draft,
+                        &p,
+                    );
+                    self.handle_custom_dns_action(action);
+                }
+                NavTab::Settings => {
+                    let out = show_settings_view(
+                        ui,
+                        &mut self.config,
+                        &mut self.censored_text,
+                        &mut self.sanction_text,
+                        &mut self.sinkhole_text,
+                        &mut self.block_sigs_text,
+                        &p,
+                    );
+                    if out.theme_changed {
+                        self.palette = Palette::for_mode(self.config.theme);
+                        apply_theme(ctx, self.config.theme);
+                    }
+                    if out.config_dirty {
+                        let _ = save_config(&self.config);
+                        self.set_status("Settings saved.", false);
+                    }
+                }
+            });
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(handle) = self.proxy_handle.take() {
+            self.rt.block_on(handle.stop());
+        }
+        if let Some(rb) = self.active_proxy_rollback.take() {
+            self.restore_rollback_state(&rb);
+        }
+        let _ = save_config(&self.config);
+    }
+}
+
+impl FilterDnsApp {
+    fn handle_scanner_action(&mut self, action: ScannerAction) {
+        match action {
+            ScannerAction::None => {}
+            ScannerAction::StartScan => self.start_scan(),
+            ScannerAction::CancelScan => self.cancel_scan(),
+            ScannerAction::SelectRegion(rid) => {
+                self.config.selected_region_id = rid;
+                self.sync_region_text_buffers();
+                let _ = save_config(&self.config);
+            }
+            ScannerAction::SelectServer(id) => {
+                self.selected_server_id = Some(id);
+            }
+            ScannerAction::ApplyBest => self.apply_best(),
+            ScannerAction::ApplyPlain(id) => self.apply_server_plain(&id),
+            ScannerAction::ApplyDoh(id) => self.apply_server_doh(&id),
+            ScannerAction::StartProxyWith(id) => self.start_proxy_with(&id),
+        }
+    }
+
+    fn handle_custom_dns_action(&mut self, action: CustomDnsAction) {
+        match action {
+            CustomDnsAction::None => {}
+            CustomDnsAction::Added(srv) => {
+                let name = srv.name.clone();
+                self.config.custom_servers.push(srv);
+                let _ = save_config(&self.config);
+                self.set_status(format!("Added custom DNS '{name}'."), false);
+            }
+            CustomDnsAction::Deleted(id) => {
+                self.config.custom_servers.retain(|s| s.id != id);
+                self.results.remove(&id);
+                let _ = save_config(&self.config);
+                self.set_status("Removed custom DNS entry.", false);
+            }
+            CustomDnsAction::ExportJson => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("filterdns-custom.json")
+                    .add_filter("JSON", &["json"])
+                    .save_file()
+                {
+                    match serde_json::to_string_pretty(&self.config.custom_servers)
+                        .map_err(|e| e.to_string())
+                        .and_then(|j| std::fs::write(&path, j).map_err(|e| e.to_string()))
+                    {
+                        Ok(()) => self.set_status("Exported custom DNS list.", false),
+                        Err(e) => self.set_status(format!("Export failed: {e}"), true),
+                    }
+                }
+            }
+            CustomDnsAction::ImportJson => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("JSON", &["json"])
+                    .pick_file()
+                {
+                    match std::fs::read_to_string(&path)
+                        .map_err(|e| e.to_string())
+                        .and_then(|raw| {
+                            serde_json::from_str::<Vec<DnsServer>>(&raw).map_err(|e| e.to_string())
+                        }) {
+                        Ok(list) => {
+                            let count = list.len();
+                            for mut s in list {
+                                s.is_custom = true;
+                                if !self.config.custom_servers.iter().any(|e| e.id == s.id) {
+                                    self.config.custom_servers.push(s);
+                                }
+                            }
+                            let _ = save_config(&self.config);
+                            self.set_status(format!("Imported {count} custom DNS entries."), false);
+                        }
+                        Err(e) => self.set_status(format!("Import failed: {e}"), true),
+                    }
+                }
+            }
+        }
+    }
+}

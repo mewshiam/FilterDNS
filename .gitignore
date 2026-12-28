@@ -1,0 +1,8 @@
+/target/
+*.exe
+*.zip
+*.pdb
+*.log
+.DS_Store
+Thumbs.db
+rollback.json

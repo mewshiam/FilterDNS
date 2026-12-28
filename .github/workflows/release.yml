@@ -1,0 +1,54 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release-windows:
+    name: Build & Publish Windows Release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release
+        run: cargo build --release
+
+      - name: Package & checksum
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/filterdns.exe dist/FilterDNS-windows-x86_64.exe
+          Compress-Archive -Path target/release/filterdns.exe -DestinationPath dist/FilterDNS-windows-x86_64.zip -Force
+          $hash = (Get-FileHash dist/FilterDNS-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  FilterDNS-windows-x86_64.zip" | Out-File -FilePath dist/SHA256SUMS.txt -Encoding ascii
+          $exeHash = (Get-FileHash dist/FilterDNS-windows-x86_64.exe -Algorithm SHA256).Hash.ToLower()
+          "$exeHash  FilterDNS-windows-x86_64.exe" | Out-File -FilePath dist/SHA256SUMS.txt -Append -Encoding ascii
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: FilterDNS ${{ inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist/FilterDNS-windows-x86_64.exe
+            dist/FilterDNS-windows-x86_64.zip
+            dist/SHA256SUMS.txt
