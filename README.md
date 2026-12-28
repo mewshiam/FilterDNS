@@ -15,6 +15,7 @@
   - `Spoofed` — sinkholed, hijacked, forced SafeSearch, or stripped HTTPS RR
   - `Unreachable` — timed out or refused across tested transports
 - **Region Presets**: Global, Iran (IR), China (CN), Russia (RU), Turkey (TR), and fully editable Custom presets.
+- **Dedicated Anti-Sanction Section**: Tests Smart DNS resolvers (Shecan, 403.online, Electro, Begzar, Radar Game, Shelter, HostIran, Beshkan, DNS Pro, Shatel, Pishgaman + custom DNS) against categorized geo-sanctioned target suites (**Dev & cloud**, **AI**, **Gaming**, **Design & tools**, and user-added **Custom** domains) using path-aware IP-pinned HTTPS verification and automatic **SNI-proxy detection**.
 - **Built-In Local DoH/DoT Proxy (`127.0.0.1:53`)**: UDP + TCP stub listener with TTL caching, TXID rewriting, primary/failover encrypted upstreams, live KPI cards, and recent query feed.
 - **Windows DNS Jumper Controls**: Adapter selection, 1-click Apply Plain DNS, Windows 11 Native DoH template registration, Flush DNS, Restore DHCP, UAC elevation relaunch, and crash-safe `rollback.json` recovery.
 - **Modern Minimal UI**: Graphite/Zinc Dark & Crisp Light themes with `egui` / `eframe`.

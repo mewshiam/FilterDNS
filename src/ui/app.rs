@@ -8,7 +8,10 @@ use egui::{vec2, CornerRadius, RichText, Stroke};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
 
-use crate::model::dns_server::{builtin_servers, DnsServer};
+use crate::model::dns_server::{builtin_servers, DnsCategory, DnsServer};
+use crate::model::sanction::{
+    builtin_sanction_targets, SanctionScanEvent, SanctionServerResult, SanctionTarget,
+};
 use crate::model::scan::{
     BypassVerdict, RecommendedApply, ScanConfig, ScanEvent, ServerScanResult,
 };
@@ -16,6 +19,7 @@ use crate::model::settings::{
     clear_rollback, load_config, load_rollback, save_config, save_rollback, AppConfig,
     RollbackState, ThemeMode,
 };
+use crate::net::sanction_scanner::run_sanction_scan;
 use crate::net::scanner::run_scan;
 use crate::proxy::server::{
     LiveUpstreamForwarder, LocalDnsProxy, ProxyHandle, ProxyStats, UpstreamForwarder,
@@ -25,6 +29,10 @@ use crate::sys::{default_manager, NetworkAdapter, SystemDnsManager};
 use crate::ui::theme::{apply_theme, configure_fonts, Palette};
 use crate::ui::views::custom_dns::{show_custom_dns_view, CustomDnsAction, CustomDnsDraft};
 use crate::ui::views::proxy_view::{show_proxy_view, ProxyAction};
+use crate::ui::views::sanction_view::{
+    show_sanction_inspector, show_sanction_view, SanctionAction, SanctionSortCol,
+    SanctionSuiteFilter,
+};
 use crate::ui::views::scanner_view::{
     show_inspector_drawer, show_scanner_view, ScanFilter, ScannerAction, SortColumn,
 };
@@ -34,6 +42,7 @@ use crate::ui::widgets::status_dot;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavTab {
     Scanner,
+    AntiSanction,
     Proxy,
     CustomDns,
     Settings,
@@ -75,6 +84,18 @@ pub struct FilterDnsApp {
     sort_col: SortColumn,
     sort_asc: bool,
     selected_server_id: Option<String>,
+
+    // Anti-sanction scanner state
+    sanction_results: HashMap<String, SanctionServerResult>,
+    sanction_scanning: bool,
+    sanction_completed: usize,
+    sanction_rx: Option<mpsc::UnboundedReceiver<SanctionScanEvent>>,
+    sanction_cancel_tx: Option<watch::Sender<bool>>,
+    sanction_suite_filter: SanctionSuiteFilter,
+    sanction_sort_col: SanctionSortCol,
+    sanction_sort_asc: bool,
+    sanction_selected_server_id: Option<String>,
+    sanction_custom_input: String,
 
     // Local Proxy state
     proxy_stats: Arc<ProxyStats>,
@@ -146,6 +167,16 @@ impl FilterDnsApp {
             sort_col: SortColumn::Score,
             sort_asc: false,
             selected_server_id: None,
+            sanction_results: HashMap::new(),
+            sanction_scanning: false,
+            sanction_completed: 0,
+            sanction_rx: None,
+            sanction_cancel_tx: None,
+            sanction_suite_filter: SanctionSuiteFilter::All,
+            sanction_sort_col: SanctionSortCol::Coverage,
+            sanction_sort_asc: false,
+            sanction_selected_server_id: None,
+            sanction_custom_input: String::new(),
             proxy_stats: Arc::new(ProxyStats::new()),
             proxy_handle: None,
             proxy_starting: false,
@@ -239,6 +270,110 @@ impl FilterDnsApp {
         self.set_status("Scan cancelled", false);
     }
 
+    fn sanction_servers(&self) -> Vec<DnsServer> {
+        let mut out: Vec<DnsServer> = self
+            .builtin_servers
+            .iter()
+            .filter(|s| s.category == DnsCategory::AntiSanction)
+            .cloned()
+            .collect();
+        if self.config.sanction_include_custom_dns {
+            out.extend(self.config.custom_servers.iter().cloned());
+        }
+        out
+    }
+
+    fn active_sanction_targets(&self) -> Vec<SanctionTarget> {
+        let mut all = builtin_sanction_targets();
+        for dom in &self.config.custom_sanction_domains {
+            if let Some(t) = SanctionTarget::custom_from_domain(dom) {
+                all.push(t);
+            }
+        }
+        all.into_iter()
+            .filter(|t| self.sanction_suite_filter.matches_category(t.category))
+            .collect()
+    }
+
+    fn start_sanction_scan(&mut self, ctx: &egui::Context) {
+        let servers = self.sanction_servers();
+        let targets = self.active_sanction_targets();
+        if servers.is_empty() {
+            self.set_status("No anti-sanction resolvers available", true);
+            return;
+        }
+        if targets.is_empty() {
+            self.set_status("No target sites match the selected suite filter", true);
+            return;
+        }
+
+        self.sanction_results.clear();
+        for s in &servers {
+            self.sanction_results
+                .insert(s.id.clone(), SanctionServerResult::pending(s.id.clone()));
+        }
+
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        self.sanction_rx = Some(rx);
+        self.sanction_cancel_tx = Some(cancel_tx);
+        self.sanction_scanning = true;
+        self.sanction_completed = 0;
+        self.set_status(
+            format!(
+                "Testing {} resolvers across {} sanctioned site(s)",
+                servers.len(),
+                targets.len()
+            ),
+            false,
+        );
+
+        let timeout_ms = self.config.scan_timeout_ms;
+        let concurrency = self.config.scan_concurrency.clamp(1, 6);
+        let ctx_c = ctx.clone();
+        self.rt.spawn(async move {
+            run_sanction_scan(servers, targets, timeout_ms, concurrency, tx, cancel_rx).await;
+            ctx_c.request_repaint();
+        });
+    }
+
+    fn cancel_sanction_scan(&mut self) {
+        if let Some(tx) = self.sanction_cancel_tx.take() {
+            let _ = tx.send(true);
+        }
+        self.sanction_scanning = false;
+        self.set_status("Anti-sanction scan cancelled", false);
+    }
+
+    fn apply_best_sanction(&mut self, ctx: &egui::Context) {
+        let best = self
+            .sanction_results
+            .values()
+            .filter(|r| !r.pending && r.unblocked_count > 0)
+            .max_by(|a, b| {
+                a.unblocked_count.cmp(&b.unblocked_count).then_with(|| {
+                    a.avg_rtt_ms
+                        .unwrap_or(99999.0)
+                        .total_cmp(&b.avg_rtt_ms.unwrap_or(99999.0))
+                        .reverse()
+                })
+            })
+            .cloned();
+
+        let Some(best) = best else {
+            self.set_status("Run Test all first to find the best anti-sanction DNS", true);
+            return;
+        };
+
+        if let Some(srv) = self.find_server(&best.server_id) {
+            if srv.doh.is_some() {
+                self.apply_server_doh(ctx, &srv.id);
+            } else {
+                self.apply_server_plain(ctx, &srv.id);
+            }
+        }
+    }
+
     fn poll_async(&mut self, ctx: &egui::Context) {
         if let Some(rx) = &mut self.sys_init_rx {
             if let Ok((elevated, adapters_res)) = rx.try_recv() {
@@ -301,6 +436,37 @@ impl FilterDnsApp {
                     .count();
                 self.set_status(
                     format!("Scan complete — {bypass} working bypass resolver(s) found"),
+                    false,
+                );
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(80));
+            }
+        }
+
+        if let Some(rx) = &mut self.sanction_rx {
+            let mut finished = false;
+            while let Ok(evt) = rx.try_recv() {
+                match evt {
+                    SanctionScanEvent::ServerFinished(res) => {
+                        self.sanction_completed += 1;
+                        self.sanction_results.insert(res.server_id.clone(), res);
+                    }
+                    SanctionScanEvent::AllFinished => {
+                        finished = true;
+                    }
+                }
+            }
+            if finished {
+                self.sanction_scanning = false;
+                self.sanction_rx = None;
+                self.sanction_cancel_tx = None;
+                let working = self
+                    .sanction_results
+                    .values()
+                    .filter(|r| !r.pending && r.unblocked_count > 0)
+                    .count();
+                self.set_status(
+                    format!("Anti-sanction test complete — {working} resolver(s) unblocked sites"),
                     false,
                 );
             } else {
@@ -752,6 +918,7 @@ impl FilterDnsApp {
 
                 let items = [
                     (NavTab::Scanner, "Scanner"),
+                    (NavTab::AntiSanction, "Anti-sanction"),
                     (NavTab::Proxy, "Local proxy"),
                     (NavTab::CustomDns, "Custom DNS"),
                     (NavTab::Settings, "Settings"),
@@ -947,7 +1114,7 @@ impl eframe::App for FilterDnsApp {
                 });
         }
 
-        // Right Inspector Drawer (only on Scanner tab when a server is selected)
+        // Right Inspector Drawer (Scanner or Anti-sanction)
         if self.active_tab == NavTab::Scanner {
             if let Some(sel_id) = self.selected_server_id.clone() {
                 if let Some(srv) = self.find_server(&sel_id) {
@@ -974,6 +1141,32 @@ impl eframe::App for FilterDnsApp {
                     self.handle_scanner_action(ctx, insp_action);
                 }
             }
+        } else if self.active_tab == NavTab::AntiSanction {
+            if let Some(sel_id) = self.sanction_selected_server_id.clone() {
+                if let Some(srv) = self.find_server(&sel_id) {
+                    let res = self.sanction_results.get(&sel_id);
+                    let mut close_drawer = false;
+                    let mut s_action = SanctionAction::None;
+                    egui::SidePanel::right("sanction_inspector_drawer")
+                        .default_width(350.0)
+                        .min_width(280.0)
+                        .frame(
+                            egui::Frame::new()
+                                .fill(p.surface)
+                                .stroke(Stroke::new(1.0_f32, p.border))
+                                .inner_margin(egui::Margin::same(16)),
+                        )
+                        .show(ctx, |ui| {
+                            let (a, c) = show_sanction_inspector(ui, &srv, res, &p);
+                            s_action = a;
+                            close_drawer = c;
+                        });
+                    if close_drawer {
+                        self.sanction_selected_server_id = None;
+                    }
+                    self.handle_sanction_action(ctx, s_action);
+                }
+            }
         }
 
         // Main Central Panel
@@ -997,6 +1190,27 @@ impl eframe::App for FilterDnsApp {
                         &p,
                     );
                     self.handle_scanner_action(ctx, action);
+                }
+                NavTab::AntiSanction => {
+                    let servers = self.sanction_servers();
+                    let target_count = self.active_sanction_targets().len();
+                    let action = show_sanction_view(
+                        ui,
+                        &servers,
+                        &self.sanction_results,
+                        self.sanction_scanning,
+                        self.sanction_completed,
+                        &mut self.sanction_suite_filter,
+                        &mut self.sanction_sort_col,
+                        &mut self.sanction_sort_asc,
+                        &self.sanction_selected_server_id,
+                        self.config.sanction_include_custom_dns,
+                        &self.config.custom_sanction_domains,
+                        &mut self.sanction_custom_input,
+                        target_count,
+                        &p,
+                    );
+                    self.handle_sanction_action(ctx, action);
                 }
                 NavTab::Proxy => {
                     let servers = self.all_servers();
@@ -1063,6 +1277,48 @@ impl eframe::App for FilterDnsApp {
 }
 
 impl FilterDnsApp {
+    fn handle_sanction_action(&mut self, ctx: &egui::Context, action: SanctionAction) {
+        match action {
+            SanctionAction::None => {}
+            SanctionAction::StartScan => self.start_sanction_scan(ctx),
+            SanctionAction::CancelScan => self.cancel_sanction_scan(),
+            SanctionAction::SelectServer(id) => {
+                self.sanction_selected_server_id = Some(id);
+            }
+            SanctionAction::ApplyBest => self.apply_best_sanction(ctx),
+            SanctionAction::ApplyPlain(id) => self.apply_server_plain(ctx, &id),
+            SanctionAction::ApplyDoh(id) => self.apply_server_doh(ctx, &id),
+            SanctionAction::StartProxyWith(id) => self.start_proxy_with(&id),
+            SanctionAction::AddCustomDomain(raw) => {
+                if let Some(t) = SanctionTarget::custom_from_domain(&raw) {
+                    let dom = t.domain;
+                    if !self
+                        .config
+                        .custom_sanction_domains
+                        .iter()
+                        .any(|d| d.eq_ignore_ascii_case(&dom))
+                    {
+                        self.config.custom_sanction_domains.push(dom.clone());
+                        let _ = save_config(&self.config);
+                        self.set_status(format!("Added custom sanction site '{dom}'"), false);
+                    }
+                    self.sanction_custom_input.clear();
+                } else {
+                    self.set_status("Enter a valid domain such as cursor.com", true);
+                }
+            }
+            SanctionAction::RemoveCustomDomain(dom) => {
+                self.config.custom_sanction_domains.retain(|d| d != &dom);
+                let _ = save_config(&self.config);
+                self.set_status(format!("Removed '{dom}'"), false);
+            }
+            SanctionAction::ToggleIncludeCustomDns => {
+                self.config.sanction_include_custom_dns = !self.config.sanction_include_custom_dns;
+                let _ = save_config(&self.config);
+            }
+        }
+    }
+
     fn handle_scanner_action(&mut self, ctx: &egui::Context, action: ScannerAction) {
         match action {
             ScannerAction::None => {}

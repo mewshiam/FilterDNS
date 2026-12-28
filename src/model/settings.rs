@@ -13,6 +13,10 @@ pub enum ThemeMode {
     Light,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub theme: ThemeMode,
@@ -24,6 +28,10 @@ pub struct AppConfig {
     pub enable_e2e_verify: bool,
     pub proxy_bind_addr: String,
     pub proxy_apply_to_adapter: bool,
+    #[serde(default)]
+    pub custom_sanction_domains: Vec<String>,
+    #[serde(default = "default_true")]
+    pub sanction_include_custom_dns: bool,
 }
 
 impl Default for AppConfig {
@@ -38,6 +46,8 @@ impl Default for AppConfig {
             enable_e2e_verify: true,
             proxy_bind_addr: "127.0.0.1:53".into(),
             proxy_apply_to_adapter: true,
+            custom_sanction_domains: Vec::new(),
+            sanction_include_custom_dns: true,
         }
     }
 }
