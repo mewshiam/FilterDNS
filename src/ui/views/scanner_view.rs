@@ -1,9 +1,12 @@
-use egui::{CornerRadius, RichText, ScrollArea, Stroke, Ui};
+use egui::{vec2, CornerRadius, RichText, ScrollArea, Stroke, Ui};
 use egui_extras::{Column, TableBuilder};
 
 use crate::model::dns_server::{DnsCategory, DnsServer};
 use crate::model::region::RegionId;
-use crate::model::scan::{BypassVerdict, RecommendedApply, ServerScanResult, TransportKind};
+use crate::model::scan::{
+    BypassVerdict, DnsAnswerClass, E2eOutcome, RecommendedApply, ServerScanResult, TransportKind,
+    TransportStatus,
+};
 use crate::ui::theme::Palette;
 use crate::ui::widgets::{latency_bar, protocol_chip, verdict_colors, verdict_pill};
 
@@ -30,7 +33,7 @@ impl ScanFilter {
             ScanFilter::All => "All",
             ScanFilter::Bypass => "Bypass",
             ScanFilter::Encrypted => "Encrypted",
-            ScanFilter::AntiSanction => "Anti-Sanction",
+            ScanFilter::AntiSanction => "Anti-sanction",
             ScanFilter::Spoofed => "Spoofed",
         }
     }
@@ -73,47 +76,58 @@ pub fn show_scanner_view(
 ) -> ScannerAction {
     let mut action = ScannerAction::None;
 
-    // Header + Summary KPIs
-    ui.horizontal(|ui| {
+    // Page header
+    ui.horizontal_centered(|ui| {
         ui.vertical(|ui| {
             ui.label(
-                RichText::new("DNS Censorship Scanner")
-                    .size(20.0)
+                RichText::new("DNS scanner")
+                    .size(22.0)
                     .strong()
                     .color(palette.text),
             );
             ui.label(
-                RichText::new(
-                    "Probes UDP:53, TCP:53, DoH (bare-IP), DoT:853, HTTPS RR & end-to-end TLS/HTTP",
-                )
-                .size(12.0)
-                .color(palette.text_muted),
+                RichText::new("Probe UDP, TCP, DoH, DoT, and end-to-end TLS reachability")
+                    .size(12.5)
+                    .color(palette.text_muted),
             );
         });
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if scanning {
-                if ui
-                    .button(RichText::new("Cancel Scan").color(palette.rose))
-                    .clicked()
-                {
+                let cancel_btn = egui::Button::new(
+                    RichText::new("Cancel scan").size(12.5).color(palette.rose),
+                )
+                .fill(palette.rose_soft)
+                .stroke(Stroke::new(1.0_f32, palette.rose.linear_multiply(0.32)))
+                .corner_radius(CornerRadius::same(8))
+                .min_size(vec2(96.0, 32.0));
+                if ui.add(cancel_btn).clicked() {
                     action = ScannerAction::CancelScan;
                 }
             } else {
                 let scan_btn = egui::Button::new(
-                    RichText::new("  Scan All  ").strong().color(egui::Color32::WHITE),
+                    RichText::new("Scan all")
+                        .size(12.5)
+                        .strong()
+                        .color(palette.primary_btn_fg),
                 )
-                .fill(palette.accent)
+                .fill(palette.primary_btn_bg)
                 .stroke(Stroke::NONE)
-                .corner_radius(CornerRadius::same(7));
+                .corner_radius(CornerRadius::same(8))
+                .min_size(vec2(96.0, 32.0));
                 if ui.add(scan_btn).clicked() {
                     action = ScannerAction::StartScan;
                 }
             }
 
+            let apply_btn = egui::Button::new(
+                RichText::new("Apply best").size(12.5).color(palette.text),
+            )
+            .min_size(vec2(92.0, 32.0))
+            .corner_radius(CornerRadius::same(8));
             if ui
-                .button(RichText::new("Apply Best").color(palette.text))
-                .on_hover_text("Apply highest-scoring working DNS server")
+                .add(apply_btn)
+                .on_hover_text("Apply highest-scoring working DNS resolver")
                 .clicked()
             {
                 action = ScannerAction::ApplyBest;
@@ -121,9 +135,8 @@ pub fn show_scanner_view(
         });
     });
 
-    ui.add_space(10.0);
+    ui.add_space(16.0);
 
-    // Compact summary strip
     let bypass_count = results
         .values()
         .filter(|r| {
@@ -138,9 +151,9 @@ pub fn show_scanner_view(
     let enc_count = results
         .values()
         .filter(|r| {
-            r.transports.iter().any(|t| {
-                t.transport.is_encrypted() && t.status == crate::model::scan::TransportStatus::Clean
-            })
+            r.transports
+                .iter()
+                .any(|t| t.transport.is_encrypted() && t.status == TransportStatus::Clean)
         })
         .count();
     let spoof_count = results
@@ -148,48 +161,55 @@ pub fn show_scanner_view(
         .filter(|r| r.verdict == BypassVerdict::Spoofed)
         .count();
 
-    // Toolbar card
+    // Filter & search toolbar
     egui::Frame::new()
         .fill(palette.surface)
         .stroke(Stroke::new(1.0_f32, palette.border))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(egui::Margin::symmetric(12, 9))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(egui::Margin::symmetric(14, 10))
         .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Region:").size(12.0).color(palette.text_muted));
+            ui.set_width(ui.available_width());
+            ui.horizontal_centered(|ui| {
+                ui.label(RichText::new("Region").size(12.0).color(palette.text_muted));
                 egui::ComboBox::from_id_salt("region_selector")
                     .selected_text(selected_region.label())
                     .width(116.0)
                     .show_ui(ui, |ui| {
                         for rid in RegionId::ALL {
-                            if ui.selectable_label(selected_region == *rid, rid.label()).clicked() {
+                            if ui
+                                .selectable_label(selected_region == *rid, rid.label())
+                                .clicked()
+                            {
                                 action = ScannerAction::SelectRegion(*rid);
                             }
                         }
                     });
 
+                ui.add_space(4.0);
                 ui.separator();
+                ui.add_space(4.0);
 
                 for f in ScanFilter::ALL {
                     let active = *filter == *f;
                     let fill = if active {
-                        palette.accent_soft
+                        palette.raised
                     } else {
                         egui::Color32::TRANSPARENT
                     };
                     let txt = if active {
-                        palette.accent
+                        palette.text
                     } else {
                         palette.text_muted
                     };
-                    let btn = egui::Button::new(RichText::new(f.label()).size(11.5).color(txt))
+                    let stroke = if active {
+                        Stroke::new(1.0_f32, palette.input_border)
+                    } else {
+                        Stroke::NONE
+                    };
+                    let btn = egui::Button::new(RichText::new(f.label()).size(12.0).color(txt))
                         .fill(fill)
-                        .stroke(if active {
-                            Stroke::new(1.0_f32, palette.accent.linear_multiply(0.5))
-                        } else {
-                            Stroke::NONE
-                        })
-                        .corner_radius(CornerRadius::same(12));
+                        .stroke(stroke)
+                        .corner_radius(CornerRadius::same(6));
                     if ui.add(btn).clicked() {
                         *filter = *f;
                     }
@@ -198,33 +218,37 @@ pub fn show_scanner_view(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add(
                         egui::TextEdit::singleline(search)
-                            .hint_text("Search server or IP...")
-                            .desired_width(156.0),
+                            .hint_text("Search resolvers")
+                            .desired_width(180.0),
                     );
-                    ui.label(
-                        RichText::new(format!(
-                            "{bypass_count} bypass · {enc_count} enc · {spoof_count} spoofed"
-                        ))
-                        .size(11.5)
-                        .color(palette.text_subtle),
-                    );
+                    if !results.is_empty() {
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "{bypass_count} bypass  {enc_count} encrypted  {spoof_count} spoofed"
+                            ))
+                            .monospace()
+                            .size(11.0)
+                            .color(palette.text_subtle),
+                        );
+                    }
                 });
             });
 
             if scanning {
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 let total = servers.len().max(1);
                 let frac = (completed as f32 / total as f32).clamp(0.0, 1.0);
                 ui.add(
                     egui::ProgressBar::new(frac)
-                        .desired_height(5.0)
+                        .desired_height(6.0)
                         .fill(palette.accent)
                         .text(format!("Scanning {completed} / {total}")),
                 );
             }
         });
 
-    ui.add_space(10.0);
+    ui.add_space(12.0);
 
     // Filter + sort rows
     let needle = search.trim().to_ascii_lowercase();
@@ -289,186 +313,250 @@ pub fn show_scanner_view(
         }
     });
 
-    // Main table card
+    // Main table card — NO outer ScrollArea so TableBuilder handles virtual scrolling cleanly
     egui::Frame::new()
         .fill(palette.surface)
         .stroke(Stroke::new(1.0_f32, palette.border))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(egui::Margin::same(6))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(egui::Margin::symmetric(8, 8))
         .show(ui, |ui| {
+            ui.set_width(ui.available_width());
             let avail_h = ui.available_height().max(260.0);
-            ScrollArea::vertical()
-                .max_height(avail_h)
-                .show(ui, |ui| {
-                    TableBuilder::new(ui)
-                        .striped(false)
-                        .resizable(false)
-                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                        .column(Column::remainder().at_least(170.0))
-                        .column(Column::exact(126.0))
-                        .column(Column::exact(172.0))
-                        .column(Column::exact(118.0))
-                        .column(Column::exact(54.0))
-                        .column(Column::exact(122.0))
-                        .header(30.0, |mut header| {
-                            let hdr = |ui: &mut Ui, label: &str, col: SortColumn, sc: &mut SortColumn, asc: &mut bool| {
-                                let marker = if *sc == col {
-                                    if *asc { " ▲" } else { " ▼" }
-                                } else {
-                                    ""
-                                };
-                                let resp = ui.add(
-                                    egui::Label::new(
-                                        RichText::new(format!("{label}{marker}"))
-                                            .size(11.0)
-                                            .strong()
-                                            .color(palette.text_muted),
-                                    )
-                                    .sense(egui::Sense::click()),
-                                );
-                                if resp.clicked() {
-                                    if *sc == col {
-                                        *asc = !*asc;
-                                    } else {
-                                        *sc = col;
-                                        *asc = col == SortColumn::Latency || col == SortColumn::Name;
-                                    }
-                                }
-                            };
-                            header.col(|ui| {
-                                ui.add_space(6.0);
-                                hdr(ui, "SERVER", SortColumn::Name, sort_col, sort_asc);
-                            });
-                            header.col(|ui| hdr(ui, "VERDICT", SortColumn::Verdict, sort_col, sort_asc));
-                            header.col(|ui| {
-                                ui.label(
-                                    RichText::new("TRANSPORTS")
-                                        .size(11.0)
-                                        .strong()
-                                        .color(palette.text_muted),
-                                );
-                            });
-                            header.col(|ui| hdr(ui, "LATENCY", SortColumn::Latency, sort_col, sort_asc));
-                            header.col(|ui| hdr(ui, "SCORE", SortColumn::Score, sort_col, sort_asc));
-                            header.col(|ui| {
-                                ui.label(
-                                    RichText::new("ACTION")
-                                        .size(11.0)
-                                        .strong()
-                                        .color(palette.text_muted),
-                                );
-                            });
-                        })
-                        .body(|mut body| {
-                            for (server, res_opt) in rows {
-                                let is_selected = selected_server_id.as_deref() == Some(&server.id);
-                                body.row(44.0, |mut row| {
-                                    row.set_selected(is_selected);
 
-                                    row.col(|ui| {
-                                        ui.add_space(6.0);
-                                        let resp = ui
-                                            .vertical(|ui| {
-                                                ui.horizontal(|ui| {
-                                                    ui.label(
-                                                        RichText::new(&server.name)
-                                                            .size(13.0)
-                                                            .strong()
-                                                            .color(palette.text),
-                                                    );
-                                                    if server.category == DnsCategory::AntiSanction {
-                                                        ui.label(
-                                                            RichText::new("SMART")
-                                                                .size(9.0)
-                                                                .strong()
-                                                                .color(palette.teal),
-                                                        );
-                                                    }
-                                                });
+            TableBuilder::new(ui)
+                .striped(true)
+                .vscroll(true)
+                .auto_shrink([false, false])
+                .max_scroll_height(avail_h)
+                .resizable(false)
+                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                .column(Column::remainder().at_least(200.0))
+                .column(Column::remainder().at_least(140.0).at_most(220.0))
+                .column(Column::exact(132.0))
+                .column(Column::exact(176.0))
+                .column(Column::exact(118.0))
+                .column(Column::exact(58.0))
+                .column(Column::exact(130.0))
+                .header(34.0, |mut header| {
+                    let hdr = |ui: &mut Ui,
+                               label: &str,
+                               col: SortColumn,
+                               sc: &mut SortColumn,
+                               asc: &mut bool| {
+                        let marker = if *sc == col {
+                            if *asc { " ▲" } else { " ▼" }
+                        } else {
+                            ""
+                        };
+                        let resp = ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("{label}{marker}"))
+                                    .size(11.5)
+                                    .color(palette.text_muted),
+                            )
+                            .sense(egui::Sense::click()),
+                        );
+                        if resp.clicked() {
+                            if *sc == col {
+                                *asc = !*asc;
+                            } else {
+                                *sc = col;
+                                *asc = col == SortColumn::Latency || col == SortColumn::Name;
+                            }
+                        }
+                    };
+                    header.col(|ui| {
+                        ui.add_space(8.0);
+                        hdr(ui, "Server", SortColumn::Name, sort_col, sort_asc);
+                    });
+                    header.col(|ui| {
+                        ui.label(RichText::new("Provider").size(11.5).color(palette.text_muted));
+                    });
+                    header.col(|ui| hdr(ui, "Verdict", SortColumn::Verdict, sort_col, sort_asc));
+                    header.col(|ui| {
+                        ui.label(
+                            RichText::new("Transports")
+                                .size(11.5)
+                                .color(palette.text_muted),
+                        );
+                    });
+                    header.col(|ui| hdr(ui, "Latency", SortColumn::Latency, sort_col, sort_asc));
+                    header.col(|ui| hdr(ui, "Score", SortColumn::Score, sort_col, sort_asc));
+                    header.col(|ui| {
+                        ui.label(
+                            RichText::new("Actions")
+                                .size(11.5)
+                                .color(palette.text_muted),
+                        );
+                    });
+                })
+                .body(|mut body| {
+                    for (server, res_opt) in rows {
+                        let is_selected = selected_server_id.as_deref() == Some(&server.id);
+                        body.row(48.0, |mut row| {
+                            row.set_selected(is_selected);
+
+                            // Column 0: Server name + monospace IP (vertically centered inside 48px)
+                            row.col(|ui| {
+                                ui.add_space(8.0);
+                                let resp = ui
+                                    .allocate_ui(vec2(ui.available_width(), 44.0), |ui| {
+                                        ui.with_layout(
+                                            egui::Layout::top_down(egui::Align::LEFT),
+                                            |ui| {
+                                                ui.add_space(6.0);
+                                                ui.spacing_mut().item_spacing.y = 1.0;
+                                                ui.label(
+                                                    RichText::new(&server.name)
+                                                        .size(13.0)
+                                                        .strong()
+                                                        .color(palette.text),
+                                                );
                                                 ui.label(
                                                     RichText::new(server.display_ips())
                                                         .monospace()
-                                                        .size(10.8)
+                                                        .size(11.0)
                                                         .color(palette.text_subtle),
                                                 );
-                                            })
-                                            .response
-                                            .interact(egui::Sense::click());
-                                        if resp.clicked() {
-                                            action = ScannerAction::SelectServer(server.id.clone());
-                                        }
-                                    });
+                                            },
+                                        );
+                                    })
+                                    .response
+                                    .interact(egui::Sense::click());
+                                if resp.clicked() {
+                                    action = ScannerAction::SelectServer(server.id.clone());
+                                }
+                            });
 
-                                    row.col(|ui| {
-                                        let v = res_opt.map_or(BypassVerdict::Pending, |r| r.verdict);
-                                        if verdict_pill(ui, v, palette).interact(egui::Sense::click()).clicked() {
-                                            action = ScannerAction::SelectServer(server.id.clone());
-                                        }
-                                    });
+                            // Column 1: Provider / Smart DNS label
+                            row.col(|ui| {
+                                let resp = ui
+                                    .horizontal(|ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&server.provider)
+                                                    .size(11.5)
+                                                    .color(palette.text_muted),
+                                            )
+                                            .truncate(),
+                                        );
+                                    })
+                                    .response
+                                    .interact(egui::Sense::click());
+                                if resp.clicked() {
+                                    action = ScannerAction::SelectServer(server.id.clone());
+                                }
+                            });
 
-                                    row.col(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 4.0;
-                                        for kind in [
-                                            TransportKind::Udp53,
-                                            TransportKind::Tcp53,
-                                            TransportKind::DoH,
-                                            TransportKind::DoT,
-                                        ] {
-                                            let st = res_opt
-                                                .and_then(|r| r.transport_status(kind))
-                                                .map(|t| t.status);
-                                            protocol_chip(ui, kind.short_label(), st, palette);
-                                        }
-                                    });
+                            // Column 2: Verdict pill
+                            row.col(|ui| {
+                                let v = res_opt.map_or(BypassVerdict::Pending, |r| r.verdict);
+                                if verdict_pill(ui, v, palette)
+                                    .interact(egui::Sense::click())
+                                    .clicked()
+                                {
+                                    action = ScannerAction::SelectServer(server.id.clone());
+                                }
+                            });
 
-                                    row.col(|ui| {
-                                        latency_bar(ui, res_opt.and_then(|r| r.best_rtt_ms), palette);
-                                    });
+                            // Column 3: Transports
+                            row.col(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                for kind in [
+                                    TransportKind::Udp53,
+                                    TransportKind::Tcp53,
+                                    TransportKind::DoH,
+                                    TransportKind::DoT,
+                                ] {
+                                    let st = res_opt
+                                        .and_then(|r| r.transport_status(kind))
+                                        .map(|t| t.status);
+                                    protocol_chip(ui, kind.short_label(), st, palette);
+                                }
+                            });
 
-                                    row.col(|ui| {
-                                        match res_opt {
-                                            Some(r) if r.verdict != BypassVerdict::Pending => {
-                                                let (fg, _) = verdict_colors(r.verdict, palette);
-                                                ui.label(
-                                                    RichText::new(format!("{}", r.score))
-                                                        .monospace()
-                                                        .size(13.0)
-                                                        .strong()
-                                                        .color(fg),
-                                                );
-                                            }
-                                            _ => {
-                                                ui.label(
-                                                    RichText::new("—")
-                                                        .monospace()
-                                                        .color(palette.text_subtle),
-                                                );
-                                            }
-                                        }
-                                    });
+                            // Column 4: Latency bar
+                            row.col(|ui| {
+                                latency_bar(ui, res_opt.and_then(|r| r.best_rtt_ms), palette);
+                            });
 
-                                    row.col(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 4.0;
-                                        let rec = res_opt.map_or(RecommendedApply::PlainDns, |r| r.recommended);
-                                        if rec == RecommendedApply::LocalProxy && server.has_encrypted() {
-                                            if ui.small_button("Proxy").clicked() {
-                                                action = ScannerAction::StartProxyWith(server.id.clone());
-                                            }
-                                        } else if server.doh.is_some() && rec == RecommendedApply::Win11DoH {
-                                            if ui.small_button("DoH").clicked() {
-                                                action = ScannerAction::ApplyDoh(server.id.clone());
-                                            }
-                                        } else if ui.small_button("Apply").clicked() {
-                                            action = ScannerAction::ApplyPlain(server.id.clone());
-                                        }
+                            // Column 5: Score
+                            row.col(|ui| match res_opt {
+                                Some(r) if r.verdict != BypassVerdict::Pending => {
+                                    let (fg, _) = verdict_colors(r.verdict, palette);
+                                    ui.label(
+                                        RichText::new(format!("{}", r.score))
+                                            .monospace()
+                                            .size(12.5)
+                                            .strong()
+                                            .color(fg),
+                                    );
+                                }
+                                _ => {
+                                    ui.label(
+                                        RichText::new("—")
+                                            .monospace()
+                                            .color(palette.text_subtle),
+                                    );
+                                }
+                            });
 
-                                        if ui.small_button("Inspect").clicked() {
-                                            action = ScannerAction::SelectServer(server.id.clone());
-                                        }
-                                    });
-                                });
-                            }
+                            // Column 6: Actions
+                            row.col(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let rec = res_opt
+                                    .map_or(RecommendedApply::PlainDns, |r| r.recommended);
+                                if rec == RecommendedApply::LocalProxy && server.has_encrypted() {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(RichText::new("Proxy").size(11.5))
+                                                .min_size(vec2(48.0, 24.0))
+                                                .corner_radius(CornerRadius::same(6)),
+                                        )
+                                        .clicked()
+                                    {
+                                        action = ScannerAction::StartProxyWith(server.id.clone());
+                                    }
+                                } else if server.doh.is_some() && rec == RecommendedApply::Win11DoH
+                                {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(RichText::new("DoH").size(11.5))
+                                                .min_size(vec2(48.0, 24.0))
+                                                .corner_radius(CornerRadius::same(6)),
+                                        )
+                                        .clicked()
+                                    {
+                                        action = ScannerAction::ApplyDoh(server.id.clone());
+                                    }
+                                } else if ui
+                                    .add(
+                                        egui::Button::new(RichText::new("Apply").size(11.5))
+                                            .min_size(vec2(48.0, 24.0))
+                                            .corner_radius(CornerRadius::same(6)),
+                                    )
+                                    .clicked()
+                                {
+                                    action = ScannerAction::ApplyPlain(server.id.clone());
+                                }
+
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Inspect")
+                                                .size(11.5)
+                                                .color(palette.text_muted),
+                                        )
+                                        .min_size(vec2(54.0, 24.0))
+                                        .corner_radius(CornerRadius::same(6)),
+                                    )
+                                    .clicked()
+                                {
+                                    action = ScannerAction::SelectServer(server.id.clone());
+                                }
+                            });
                         });
+                    }
                 });
         });
 
@@ -494,12 +582,19 @@ pub fn show_inspector_drawer(
             );
             ui.label(
                 RichText::new(&server.provider)
-                    .size(11.5)
+                    .size(12.0)
                     .color(palette.text_muted),
             );
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-            if ui.small_button("✕").clicked() {
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("×").size(15.0).color(palette.text_muted))
+                        .fill(egui::Color32::TRANSPARENT)
+                        .stroke(Stroke::NONE),
+                )
+                .clicked()
+            {
                 close = true;
             }
         });
@@ -513,6 +608,7 @@ pub fn show_inspector_drawer(
             .color(palette.accent),
     );
     if !server.notes.is_empty() {
+        ui.add_space(2.0);
         ui.label(
             RichText::new(&server.notes)
                 .size(11.5)
@@ -520,11 +616,10 @@ pub fn show_inspector_drawer(
         );
     }
 
-    ui.add_space(10.0);
+    ui.add_space(12.0);
 
-    // Quick Apply Actions
     ui.horizontal_wrapped(|ui| {
-        if ui.button("Apply Plain DNS").clicked() {
+        if ui.button("Apply plain DNS").clicked() {
             action = ScannerAction::ApplyPlain(server.id.clone());
         }
         if server.doh.is_some() && ui.button("Apply Win11 DoH").clicked() {
@@ -532,56 +627,61 @@ pub fn show_inspector_drawer(
         }
         if server.has_encrypted()
             && ui
-                .button(RichText::new("Use in Local Proxy").color(palette.teal))
+                .button(RichText::new("Use in proxy").color(palette.teal))
                 .clicked()
         {
             action = ScannerAction::StartProxyWith(server.id.clone());
         }
     });
 
-    ui.add_space(10.0);
+    ui.add_space(12.0);
     ui.separator();
-    ui.add_space(6.0);
+    ui.add_space(8.0);
 
     ScrollArea::vertical().show(ui, |ui| {
         let Some(r) = res else {
             ui.label(
-                RichText::new("No scan results yet. Run Scan All to inspect this server.")
+                RichText::new("No scan results yet. Select Scan all to inspect this resolver")
                     .size(12.0)
                     .color(palette.text_muted),
             );
             return;
         };
 
-        ui.horizontal(|ui| {
+        ui.horizontal_centered(|ui| {
             verdict_pill(ui, r.verdict, palette);
             ui.label(
-                RichText::new(format!("Score: {}/100", r.score))
+                RichText::new(format!("Score {}/100", r.score))
                     .monospace()
                     .size(12.0)
                     .color(palette.text),
             );
         });
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         ui.label(RichText::new(&r.summary).size(12.0).color(palette.text));
 
         if !r.findings.is_empty() {
-            ui.add_space(8.0);
+            ui.add_space(12.0);
             ui.label(
-                RichText::new("DIAGNOSTICS")
-                    .size(10.5)
+                RichText::new("Diagnostics")
+                    .size(12.0)
                     .strong()
                     .color(palette.text_muted),
             );
+            ui.add_space(4.0);
             for f in &r.findings {
-                ui.label(RichText::new(format!("• {f}")).size(11.5).color(palette.text_muted));
+                ui.label(
+                    RichText::new(format!("• {f}"))
+                        .size(11.5)
+                        .color(palette.text_muted),
+                );
             }
         }
 
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         ui.label(
-            RichText::new("TRANSPORT MATRIX")
-                .size(10.5)
+            RichText::new("Transports")
+                .size(12.0)
                 .strong()
                 .color(palette.text_muted),
         );
@@ -589,10 +689,12 @@ pub fn show_inspector_drawer(
         for t in &r.transports {
             egui::Frame::new()
                 .fill(palette.surface_alt)
-                .corner_radius(CornerRadius::same(6))
-                .inner_margin(egui::Margin::symmetric(8, 5))
+                .stroke(Stroke::new(1.0_f32, palette.border))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(egui::Margin::symmetric(10, 7))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_centered(|ui| {
                         protocol_chip(ui, t.transport.short_label(), Some(t.status), palette);
                         ui.label(
                             RichText::new(
@@ -603,6 +705,7 @@ pub fn show_inspector_drawer(
                             .color(palette.text),
                         );
                     });
+                    ui.add_space(2.0);
                     ui.label(
                         RichText::new(&t.detail)
                             .monospace()
@@ -610,14 +713,14 @@ pub fn show_inspector_drawer(
                             .color(palette.text_subtle),
                     );
                 });
-            ui.add_space(3.0);
+            ui.add_space(4.0);
         }
 
         if !r.domain_probes.is_empty() {
-            ui.add_space(10.0);
+            ui.add_space(12.0);
             ui.label(
-                RichText::new("DOMAIN PROBES & E2E VERIFY")
-                    .size(10.5)
+                RichText::new("Domain probes")
+                    .size(12.0)
                     .strong()
                     .color(palette.text_muted),
             );
@@ -625,26 +728,38 @@ pub fn show_inspector_drawer(
             for d in &r.domain_probes {
                 egui::Frame::new()
                     .fill(palette.surface_alt)
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(egui::Margin::symmetric(8, 6))
+                    .stroke(Stroke::new(1.0_f32, palette.border))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(10, 7))
                     .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             let label = if d.qtype == 65 {
                                 format!("{} (HTTPS)", d.domain)
                             } else {
                                 d.domain.clone()
                             };
-                            ui.label(RichText::new(label).strong().size(11.5).color(palette.text));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let c = if d.dns_class.is_spoofed() {
-                                    palette.rose
-                                } else if d.dns_class == crate::model::scan::DnsAnswerClass::Clean {
-                                    palette.emerald
-                                } else {
-                                    palette.amber
-                                };
-                                ui.label(RichText::new(d.dns_class.label()).size(11.0).color(c));
-                            });
+                            ui.label(
+                                RichText::new(label)
+                                    .strong()
+                                    .size(11.5)
+                                    .color(palette.text),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let c = if d.dns_class.is_spoofed() {
+                                        palette.rose
+                                    } else if d.dns_class == DnsAnswerClass::Clean {
+                                        palette.emerald
+                                    } else {
+                                        palette.amber
+                                    };
+                                    ui.label(
+                                        RichText::new(d.dns_class.label()).size(11.0).color(c),
+                                    );
+                                },
+                            );
                         });
                         if !d.ips.is_empty() {
                             ui.label(
@@ -661,18 +776,18 @@ pub fn show_inspector_drawer(
                                     .color(palette.text_subtle),
                             );
                         }
-                        if d.e2e != crate::model::scan::E2eOutcome::NotRun {
+                        if d.e2e != E2eOutcome::NotRun {
                             ui.label(
                                 RichText::new(format!("E2E: {}", d.e2e.short_label()))
-                                    .size(10.8)
+                                    .size(11.0)
                                     .color(match d.e2e {
-                                        crate::model::scan::E2eOutcome::VerifiedOk { .. } => palette.emerald,
+                                        E2eOutcome::VerifiedOk { .. } => palette.emerald,
                                         _ => palette.amber,
                                     }),
                             );
                         }
                     });
-                ui.add_space(3.0);
+                ui.add_space(4.0);
             }
         }
     });

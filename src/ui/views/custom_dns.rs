@@ -1,4 +1,4 @@
-use egui::{CornerRadius, RichText, ScrollArea, Stroke, Ui};
+use egui::{vec2, CornerRadius, RichText, ScrollArea, Stroke, Ui};
 
 use crate::model::dns_server::{DnsCategory, DnsServer, DohConfig, DotConfig};
 use crate::ui::theme::Palette;
@@ -22,18 +22,18 @@ impl CustomDnsDraft {
         let name = self.name.trim();
         let primary = self.primary_ip.trim();
         if name.is_empty() || primary.is_empty() {
-            self.error = Some("Name and Primary IP are required.".into());
+            self.error = Some("Name and primary IP are required".into());
             return None;
         }
         if primary.parse::<std::net::IpAddr>().is_err() {
-            self.error = Some(format!("Invalid Primary IP: {primary}"));
+            self.error = Some(format!("Invalid primary IP: {primary}"));
             return None;
         }
         let sec = self.secondary_ip.trim();
         let secondary_ip = if sec.is_empty() {
             None
         } else if sec.parse::<std::net::IpAddr>().is_err() {
-            self.error = Some(format!("Invalid Secondary IP: {sec}"));
+            self.error = Some(format!("Invalid secondary IP: {sec}"));
             return None;
         } else {
             Some(sec.to_string())
@@ -82,7 +82,7 @@ impl CustomDnsDraft {
         let server = DnsServer {
             id,
             name: name.to_string(),
-            provider: "Custom Entry".into(),
+            provider: "Custom entry".into(),
             category: if self.category_anti_sanction {
                 DnsCategory::AntiSanction
             } else {
@@ -109,6 +109,17 @@ pub enum CustomDnsAction {
     ExportJson,
 }
 
+fn form_field(ui: &mut Ui, label: &str, value: &mut String, hint: &str, mono: bool, p: &Palette) {
+    ui.label(RichText::new(label).size(12.0).color(p.text_muted));
+    ui.add_space(4.0);
+    let mut te = egui::TextEdit::singleline(value).hint_text(hint);
+    if mono {
+        te = te.font(egui::TextStyle::Monospace);
+    }
+    ui.add_sized([ui.available_width(), 30.0], te);
+    ui.add_space(10.0);
+}
+
 pub fn show_custom_dns_view(
     ui: &mut Ui,
     custom_servers: &[DnsServer],
@@ -117,82 +128,94 @@ pub fn show_custom_dns_view(
 ) -> CustomDnsAction {
     let mut action = CustomDnsAction::None;
 
-    ui.horizontal(|ui| {
+    ui.horizontal_centered(|ui| {
         ui.vertical(|ui| {
             ui.label(
-                RichText::new("Custom DNS Manager")
-                    .size(20.0)
+                RichText::new("Custom DNS")
+                    .size(22.0)
                     .strong()
                     .color(palette.text),
             );
             ui.label(
-                RichText::new("Add private resolvers, custom DoH/DoT endpoints, or import/export JSON lists")
-                    .size(12.0)
-                    .color(palette.text_muted),
+                RichText::new(
+                    "Add private resolvers or encrypted endpoints, or import and export JSON lists",
+                )
+                .size(12.5)
+                .color(palette.text_muted),
             );
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Export JSON").clicked() {
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("Export JSON").size(12.0))
+                        .min_size(vec2(96.0, 30.0)),
+                )
+                .clicked()
+            {
                 action = CustomDnsAction::ExportJson;
             }
-            if ui.button("Import JSON").clicked() {
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("Import JSON").size(12.0))
+                        .min_size(vec2(96.0, 30.0)),
+                )
+                .clicked()
+            {
                 action = CustomDnsAction::ImportJson;
             }
         });
     });
 
-    ui.add_space(12.0);
+    ui.add_space(16.0);
 
-    // Add form
+    // Full-width 2-column stacked form card (zero crushed inputs!)
     egui::Frame::new()
         .fill(palette.surface)
         .stroke(Stroke::new(1.0_f32, palette.border))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(egui::Margin::same(16))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(egui::Margin::same(20))
         .show(ui, |ui| {
-            ui.label(RichText::new("Add DNS Server").size(14.0).strong().color(palette.text));
-            ui.add_space(8.0);
-            egui::Grid::new("custom_dns_form")
-                .num_columns(4)
-                .spacing([12.0, 8.0])
-                .show(ui, |ui| {
-                    ui.label(RichText::new("Name *").color(palette.text_muted));
-                    ui.add(egui::TextEdit::singleline(&mut draft.name).hint_text("My Resolver").desired_width(160.0));
-                    ui.label(RichText::new("Primary IP *").color(palette.text_muted));
-                    ui.add(egui::TextEdit::singleline(&mut draft.primary_ip).hint_text("1.1.1.1").desired_width(150.0));
-                    ui.end_row();
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new("Add DNS server")
+                    .size(14.5)
+                    .strong()
+                    .color(palette.text),
+            );
+            ui.add_space(12.0);
 
-                    ui.label(RichText::new("Secondary IP").color(palette.text_muted));
-                    ui.add(egui::TextEdit::singleline(&mut draft.secondary_ip).hint_text("Optional").desired_width(160.0));
-                    ui.label(RichText::new("DoT SNI").color(palette.text_muted));
-                    ui.add(egui::TextEdit::singleline(&mut draft.dot_sni).hint_text("dns.example.com").desired_width(150.0));
-                    ui.end_row();
+            ui.columns(2, |cols| {
+                cols[0].set_width(cols[0].available_width());
+                form_field(&mut cols[0], "Name *", &mut draft.name, "My resolver", false, palette);
+                form_field(&mut cols[0], "Secondary IP", &mut draft.secondary_ip, "Optional", true, palette);
+                form_field(&mut cols[0], "DoH host / SNI", &mut draft.doh_sni, "1.1.1.1 or dns.example.com", true, palette);
+                form_field(&mut cols[0], "DoH pinned IP", &mut draft.doh_ip, "Defaults to primary IP", true, palette);
 
-                    ui.label(RichText::new("DoH SNI / Host").color(palette.text_muted));
-                    ui.add(egui::TextEdit::singleline(&mut draft.doh_sni).hint_text("1.1.1.1 or host").desired_width(160.0));
-                    ui.label(RichText::new("DoH Path").color(palette.text_muted));
-                    ui.add(egui::TextEdit::singleline(&mut draft.doh_path).hint_text("/dns-query").desired_width(150.0));
-                    ui.end_row();
-
-                    ui.label(RichText::new("DoH Pinned IP").color(palette.text_muted));
-                    ui.add(egui::TextEdit::singleline(&mut draft.doh_ip).hint_text("Defaults to Primary").desired_width(160.0));
-                    ui.label(RichText::new("Category").color(palette.text_muted));
-                    ui.checkbox(&mut draft.category_anti_sanction, "Anti-Sanction Smart DNS");
-                    ui.end_row();
-                });
+                cols[1].set_width(cols[1].available_width());
+                form_field(&mut cols[1], "Primary IP *", &mut draft.primary_ip, "1.1.1.1", true, palette);
+                form_field(&mut cols[1], "DoT hostname (SNI)", &mut draft.dot_sni, "dns.example.com", true, palette);
+                form_field(&mut cols[1], "DoH path", &mut draft.doh_path, "/dns-query", true, palette);
+                cols[1].label(RichText::new("Category").size(12.0).color(palette.text_muted));
+                cols[1].add_space(8.0);
+                cols[1].checkbox(&mut draft.category_anti_sanction, "Anti-sanction Smart DNS");
+            });
 
             if let Some(err) = &draft.error {
                 ui.add_space(6.0);
-                ui.label(RichText::new(err).size(11.5).color(palette.rose));
+                ui.label(RichText::new(err).size(12.0).color(palette.rose));
             }
 
-            ui.add_space(10.0);
+            ui.add_space(8.0);
             let btn = egui::Button::new(
-                RichText::new("  Add Server  ").strong().color(egui::Color32::WHITE),
+                RichText::new("Add server")
+                    .size(12.5)
+                    .strong()
+                    .color(palette.primary_btn_fg),
             )
-            .fill(palette.accent)
+            .fill(palette.primary_btn_bg)
             .stroke(Stroke::NONE)
-            .corner_radius(CornerRadius::same(7));
+            .corner_radius(CornerRadius::same(8))
+            .min_size(vec2(110.0, 32.0));
             if ui.add(btn).clicked() {
                 if let Some(srv) = draft.build_server() {
                     action = CustomDnsAction::Added(Box::new(srv));
@@ -202,20 +225,21 @@ pub fn show_custom_dns_view(
 
     ui.add_space(12.0);
 
-    // Existing custom entries
+    // Saved resolvers card (exact same full width)
     egui::Frame::new()
         .fill(palette.surface)
         .stroke(Stroke::new(1.0_f32, palette.border))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(egui::Margin::same(14))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(egui::Margin::same(20))
         .show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.label(
-                RichText::new(format!("CUSTOM SERVERS ({})", custom_servers.len()))
-                    .size(11.0)
+                RichText::new(format!("Saved resolvers ({})", custom_servers.len()))
+                    .size(14.0)
                     .strong()
-                    .color(palette.text_muted),
+                    .color(palette.text),
             );
-            ui.add_space(6.0);
+            ui.add_space(10.0);
             if custom_servers.is_empty() {
                 ui.label(
                     RichText::new("No custom DNS servers added yet.")
@@ -227,12 +251,20 @@ pub fn show_custom_dns_view(
                     for s in custom_servers {
                         egui::Frame::new()
                             .fill(palette.surface_alt)
-                            .corner_radius(CornerRadius::same(7))
-                            .inner_margin(egui::Margin::symmetric(10, 8))
+                            .stroke(Stroke::new(1.0_f32, palette.border))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(egui::Margin::symmetric(12, 10))
                             .show(ui, |ui| {
-                                ui.horizontal(|ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal_centered(|ui| {
                                     ui.vertical(|ui| {
-                                        ui.label(RichText::new(&s.name).strong().color(palette.text));
+                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        ui.label(
+                                            RichText::new(&s.name)
+                                                .size(13.0)
+                                                .strong()
+                                                .color(palette.text),
+                                        );
                                         ui.label(
                                             RichText::new(s.display_ips())
                                                 .monospace()
@@ -240,20 +272,37 @@ pub fn show_custom_dns_view(
                                                 .color(palette.text_subtle),
                                         );
                                     });
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if ui
-                                            .small_button(RichText::new("Delete").color(palette.rose))
-                                            .clicked()
-                                        {
-                                            action = CustomDnsAction::Deleted(s.id.clone());
-                                        }
-                                        if let Some(doh) = &s.doh {
-                                            ui.label(RichText::new(&doh.template_url).size(10.5).color(palette.teal));
-                                        }
-                                    });
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new("Delete")
+                                                            .size(11.5)
+                                                            .color(palette.rose),
+                                                    )
+                                                    .min_size(vec2(58.0, 26.0))
+                                                    .corner_radius(CornerRadius::same(6)),
+                                                )
+                                                .clicked()
+                                            {
+                                                action = CustomDnsAction::Deleted(s.id.clone());
+                                            }
+                                            if let Some(doh) = &s.doh {
+                                                ui.add_space(6.0);
+                                                ui.label(
+                                                    RichText::new(&doh.template_url)
+                                                        .monospace()
+                                                        .size(11.0)
+                                                        .color(palette.teal),
+                                                );
+                                            }
+                                        },
+                                    );
                                 });
                             });
-                        ui.add_space(4.0);
+                        ui.add_space(6.0);
                     }
                 });
             }

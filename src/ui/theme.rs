@@ -3,22 +3,27 @@ use std::sync::Arc;
 
 #[cfg(target_os = "windows")]
 use egui::FontData;
-use egui::{Color32, Context, CornerRadius, FontDefinitions, Stroke, Visuals};
 #[cfg(target_os = "windows")]
 use egui::FontFamily;
+use egui::{Color32, Context, CornerRadius, FontDefinitions, Stroke, Visuals};
 
 use crate::model::settings::ThemeMode;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
+    pub chrome: Color32,
     pub bg: Color32,
     pub surface: Color32,
     pub surface_alt: Color32,
+    pub raised: Color32,
     pub hover: Color32,
     pub border: Color32,
+    pub input_border: Color32,
     pub text: Color32,
     pub text_muted: Color32,
     pub text_subtle: Color32,
+    pub primary_btn_bg: Color32,
+    pub primary_btn_fg: Color32,
     pub accent: Color32,
     pub accent_soft: Color32,
     pub emerald: Color32,
@@ -37,51 +42,62 @@ pub struct Palette {
 impl Palette {
     pub fn for_mode(mode: ThemeMode) -> Self {
         match mode {
+            // Graphite neutral ramp (unslop + Linear craft)
             ThemeMode::Dark => Self {
-                bg: Color32::from_rgb(11, 13, 16),          // #0B0D10
-                surface: Color32::from_rgb(19, 22, 27),     // #13161B
-                surface_alt: Color32::from_rgb(24, 28, 35), // #181C23
-                hover: Color32::from_rgb(29, 34, 43),       // #1D222B
-                border: Color32::from_rgb(36, 41, 54),      // #242936
-                text: Color32::from_rgb(241, 245, 249),     // #F1F5F9
-                text_muted: Color32::from_rgb(148, 163, 184),
-                text_subtle: Color32::from_rgb(100, 116, 139),
-                accent: Color32::from_rgb(14, 165, 233),    // #0EA5E9
-                accent_soft: Color32::from_rgba_unmultiplied(14, 165, 233, 36),
-                emerald: Color32::from_rgb(34, 197, 94),
-                emerald_soft: Color32::from_rgba_unmultiplied(34, 197, 94, 34),
-                teal: Color32::from_rgb(20, 184, 166),
-                teal_soft: Color32::from_rgba_unmultiplied(20, 184, 166, 34),
-                indigo: Color32::from_rgb(129, 140, 248),
-                indigo_soft: Color32::from_rgba_unmultiplied(99, 102, 241, 38),
-                amber: Color32::from_rgb(245, 158, 11),
-                amber_soft: Color32::from_rgba_unmultiplied(245, 158, 11, 34),
-                rose: Color32::from_rgb(244, 63, 94),
-                rose_soft: Color32::from_rgba_unmultiplied(244, 63, 94, 34),
-                neutral_soft: Color32::from_rgba_unmultiplied(148, 163, 184, 28),
+                chrome: Color32::from_rgb(15, 15, 16),          // #0F0F10
+                bg: Color32::from_rgb(20, 20, 21),              // #141415
+                surface: Color32::from_rgb(25, 25, 27),         // #19191B
+                surface_alt: Color32::from_rgb(29, 30, 33),     // #1D1E21
+                raised: Color32::from_rgb(34, 35, 38),          // #222326
+                hover: Color32::from_rgb(42, 43, 48),           // #2A2B30
+                border: Color32::from_rgb(40, 41, 45),          // #28292D
+                input_border: Color32::from_rgb(59, 61, 69),    // #3B3D45
+                text: Color32::from_rgb(237, 237, 237),         // #EDEDED
+                text_muted: Color32::from_rgb(161, 161, 166),   // #A1A1A6
+                text_subtle: Color32::from_rgb(118, 118, 124),  // #76767C
+                primary_btn_bg: Color32::from_rgb(237, 237, 237),
+                primary_btn_fg: Color32::from_rgb(15, 15, 16),
+                accent: Color32::from_rgb(56, 189, 248),        // #38BDF8
+                accent_soft: Color32::from_rgba_unmultiplied(56, 189, 248, 28),
+                emerald: Color32::from_rgb(76, 195, 138),       // #4CC38A
+                emerald_soft: Color32::from_rgba_unmultiplied(76, 195, 138, 26),
+                teal: Color32::from_rgb(45, 212, 191),          // #2DD4BF
+                teal_soft: Color32::from_rgba_unmultiplied(45, 212, 191, 24),
+                indigo: Color32::from_rgb(129, 140, 248),       // #818CF8
+                indigo_soft: Color32::from_rgba_unmultiplied(129, 140, 248, 28),
+                amber: Color32::from_rgb(229, 169, 59),         // #E5A93B
+                amber_soft: Color32::from_rgba_unmultiplied(229, 169, 59, 26),
+                rose: Color32::from_rgb(229, 72, 77),           // #E5484D
+                rose_soft: Color32::from_rgba_unmultiplied(229, 72, 77, 28),
+                neutral_soft: Color32::from_rgba_unmultiplied(161, 161, 166, 22),
             },
             ThemeMode::Light => Self {
-                bg: Color32::from_rgb(248, 250, 252),       // #F8FAFC
-                surface: Color32::from_rgb(255, 255, 255),  // #FFFFFF
-                surface_alt: Color32::from_rgb(241, 245, 249),
-                hover: Color32::from_rgb(235, 240, 246),
-                border: Color32::from_rgb(226, 232, 240),   // #E2E8F0
-                text: Color32::from_rgb(15, 23, 42),        // #0F172A
-                text_muted: Color32::from_rgb(71, 85, 105),
-                text_subtle: Color32::from_rgb(148, 163, 184),
-                accent: Color32::from_rgb(2, 132, 199),
-                accent_soft: Color32::from_rgba_unmultiplied(2, 132, 199, 26),
+                chrome: Color32::from_rgb(255, 255, 255),       // #FFFFFF
+                bg: Color32::from_rgb(250, 250, 250),           // #FAFAFA
+                surface: Color32::from_rgb(255, 255, 255),      // #FFFFFF
+                surface_alt: Color32::from_rgb(248, 248, 250),  // #F8F8FA
+                raised: Color32::from_rgb(244, 244, 245),       // #F4F4F5
+                hover: Color32::from_rgb(234, 234, 239),        // #EAEAEF
+                border: Color32::from_rgb(228, 228, 231),       // #E4E4E7
+                input_border: Color32::from_rgb(203, 213, 225), // #CBD5E1
+                text: Color32::from_rgb(23, 23, 23),            // #171717
+                text_muted: Color32::from_rgb(82, 82, 82),      // #525252
+                text_subtle: Color32::from_rgb(115, 115, 115),  // #737373
+                primary_btn_bg: Color32::from_rgb(23, 23, 23),
+                primary_btn_fg: Color32::from_rgb(255, 255, 255),
+                accent: Color32::from_rgb(2, 132, 199),         // #0284C7
+                accent_soft: Color32::from_rgba_unmultiplied(2, 132, 199, 20),
                 emerald: Color32::from_rgb(22, 163, 74),
-                emerald_soft: Color32::from_rgba_unmultiplied(22, 163, 74, 24),
+                emerald_soft: Color32::from_rgba_unmultiplied(22, 163, 74, 20),
                 teal: Color32::from_rgb(13, 148, 136),
-                teal_soft: Color32::from_rgba_unmultiplied(13, 148, 136, 24),
+                teal_soft: Color32::from_rgba_unmultiplied(13, 148, 136, 20),
                 indigo: Color32::from_rgb(79, 70, 229),
-                indigo_soft: Color32::from_rgba_unmultiplied(79, 70, 229, 24),
+                indigo_soft: Color32::from_rgba_unmultiplied(79, 70, 229, 20),
                 amber: Color32::from_rgb(217, 119, 6),
-                amber_soft: Color32::from_rgba_unmultiplied(217, 119, 6, 26),
-                rose: Color32::from_rgb(225, 29, 72),
-                rose_soft: Color32::from_rgba_unmultiplied(225, 29, 72, 24),
-                neutral_soft: Color32::from_rgba_unmultiplied(100, 116, 139, 24),
+                amber_soft: Color32::from_rgba_unmultiplied(217, 119, 6, 22),
+                rose: Color32::from_rgb(220, 38, 38),
+                rose_soft: Color32::from_rgba_unmultiplied(220, 38, 38, 20),
+                neutral_soft: Color32::from_rgba_unmultiplied(82, 82, 82, 18),
             },
         }
     }
@@ -134,38 +150,40 @@ pub fn apply_theme(ctx: &Context, mode: ThemeMode) {
 
     visuals.panel_fill = p.bg;
     visuals.window_fill = p.surface;
-    visuals.extreme_bg_color = p.surface_alt;
+    visuals.extreme_bg_color = p.chrome;
     visuals.faint_bg_color = p.surface_alt;
     visuals.override_text_color = Some(p.text);
     visuals.window_stroke = Stroke::new(1.0_f32, p.border);
-    visuals.window_corner_radius = CornerRadius::same(10);
+    visuals.window_corner_radius = CornerRadius::same(12);
     visuals.selection.bg_fill = p.accent_soft;
     visuals.selection.stroke = Stroke::new(1.0_f32, p.accent);
+    visuals.striped = true;
 
     visuals.widgets.noninteractive.bg_fill = p.surface;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.border);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.text);
-    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(6);
+    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(8);
 
-    visuals.widgets.inactive.bg_fill = p.surface_alt;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border);
+    visuals.widgets.inactive.bg_fill = p.raised;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.input_border);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.text);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
 
     visuals.widgets.hovered.bg_fill = p.hover;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.accent);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.input_border);
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.text);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
 
-    visuals.widgets.active.bg_fill = p.accent_soft;
+    visuals.widgets.active.bg_fill = p.raised;
     visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.accent);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, p.text);
-    visuals.widgets.active.corner_radius = CornerRadius::same(6);
+    visuals.widgets.active.corner_radius = CornerRadius::same(8);
 
     let mut style = (*ctx.style()).clone();
     style.visuals = visuals;
-    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    style.spacing.button_padding = egui::vec2(10.0, 6.0);
-    style.spacing.window_margin = egui::Margin::same(14);
+    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+    style.spacing.button_padding = egui::vec2(12.0, 6.0);
+    style.spacing.interact_size = egui::vec2(40.0, 28.0);
+    style.spacing.window_margin = egui::Margin::same(16);
     ctx.set_style(style);
 }
