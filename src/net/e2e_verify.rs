@@ -219,7 +219,7 @@ pub fn classify_sanction_http(
         }
     }
 
-    if matches!(status, 502 | 503 | 504) {
+    if matches!(status, 502..=504) {
         return (
             SanctionSiteStatus::ProxyError,
             format!("HTTP {status} (proxy/upstream error)"),
