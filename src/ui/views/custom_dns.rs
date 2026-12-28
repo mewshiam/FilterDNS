@@ -128,7 +128,10 @@ pub fn show_custom_dns_view(
 ) -> CustomDnsAction {
     let mut action = CustomDnsAction::None;
 
-    ui.horizontal_centered(|ui| {
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), 44.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
         ui.vertical(|ui| {
             ui.label(
                 RichText::new("Custom DNS")
@@ -256,7 +259,7 @@ pub fn show_custom_dns_view(
                             .inner_margin(egui::Margin::symmetric(12, 10))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                ui.horizontal_centered(|ui| {
+                                ui.horizontal(|ui| {
                                     ui.vertical(|ui| {
                                         ui.spacing_mut().item_spacing.y = 2.0;
                                         ui.label(

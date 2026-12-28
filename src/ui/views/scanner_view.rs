@@ -76,8 +76,11 @@ pub fn show_scanner_view(
 ) -> ScannerAction {
     let mut action = ScannerAction::None;
 
-    // Page header
-    ui.horizontal_centered(|ui| {
+    // Page header (fixed height so it never expands vertically inside CentralPanel)
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), 44.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
         ui.vertical(|ui| {
             ui.label(
                 RichText::new("DNS scanner")
@@ -169,7 +172,10 @@ pub fn show_scanner_view(
         .inner_margin(egui::Margin::symmetric(14, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal_centered(|ui| {
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), 30.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
                 ui.label(RichText::new("Region").size(12.0).color(palette.text_muted));
                 egui::ComboBox::from_id_salt("region_selector")
                     .selected_text(selected_region.label())
@@ -648,7 +654,7 @@ pub fn show_inspector_drawer(
             return;
         };
 
-        ui.horizontal_centered(|ui| {
+        ui.horizontal(|ui| {
             verdict_pill(ui, r.verdict, palette);
             ui.label(
                 RichText::new(format!("Score {}/100", r.score))
@@ -694,7 +700,7 @@ pub fn show_inspector_drawer(
                 .inner_margin(egui::Margin::symmetric(10, 7))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.horizontal_centered(|ui| {
+                    ui.horizontal(|ui| {
                         protocol_chip(ui, t.transport.short_label(), Some(t.status), palette);
                         ui.label(
                             RichText::new(

@@ -62,7 +62,10 @@ pub fn show_proxy_view(
         .inner_margin(egui::Margin::same(20))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal_centered(|ui| {
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), 34.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
                 status_dot(
                     ui,
                     if running {

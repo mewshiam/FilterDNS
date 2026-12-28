@@ -106,11 +106,13 @@ impl FilterDnsApp {
 
         // Probe elevation and network adapters off the UI thread so the window opens immediately.
         let (sys_tx, sys_rx) = mpsc::unbounded_channel();
+        let ctx_init = cc.egui_ctx.clone();
         rt.spawn_blocking(move || {
             let mgr = default_manager();
             let elevated = mgr.is_elevated();
             let adapters = mgr.list_adapters();
             let _ = sys_tx.send((elevated, adapters));
+            ctx_init.request_repaint();
         });
 
         let stale_rollback = load_rollback();
@@ -181,15 +183,17 @@ impl FilterDnsApp {
         self.status_msg = Some((msg.into(), is_err));
     }
 
-    fn refresh_adapters_async(&mut self) {
+    fn refresh_adapters_async(&mut self, ctx: &egui::Context) {
         let (sys_tx, sys_rx) = mpsc::unbounded_channel();
         self.sys_loading = true;
         self.sys_init_rx = Some(sys_rx);
+        let ctx_c = ctx.clone();
         self.rt.spawn_blocking(move || {
             let mgr = default_manager();
             let elevated = mgr.is_elevated();
             let adapters = mgr.list_adapters();
             let _ = sys_tx.send((elevated, adapters));
+            ctx_c.request_repaint();
         });
     }
 
@@ -323,7 +327,7 @@ impl FilterDnsApp {
                                     Ok(()) => {
                                         let _ = save_rollback(&rb);
                                         self.active_proxy_rollback = Some(rb);
-                                        self.refresh_adapters_async();
+                                        self.refresh_adapters_async(ctx);
                                         self.set_status(
                                             format!(
                                                 "Local proxy active on {addr} and applied to {}",
@@ -350,7 +354,7 @@ impl FilterDnsApp {
                         self.set_status(format!("Proxy start failed: {e}"), true);
                     }
                     ProxyCmdResult::Stopped => {
-                        self.restore_proxy_rollback();
+                        self.restore_proxy_rollback(ctx);
                         self.set_status("Local proxy stopped", false);
                     }
                 }
@@ -362,7 +366,7 @@ impl FilterDnsApp {
         }
     }
 
-    fn apply_server_plain(&mut self, server_id: &str) {
+    fn apply_server_plain(&mut self, ctx: &egui::Context, server_id: &str) {
         let Some(adapter) = self.selected_adapter.clone() else {
             self.set_status("No network adapter selected", true);
             return;
@@ -375,7 +379,7 @@ impl FilterDnsApp {
             .apply_plain_dns(&adapter, &srv.primary_ip, srv.secondary_ip.as_deref())
         {
             Ok(()) => {
-                self.refresh_adapters_async();
+                self.refresh_adapters_async(ctx);
                 self.set_status(
                     format!("Applied {} ({}) to {adapter}", srv.name, srv.primary_ip),
                     false,
@@ -385,7 +389,7 @@ impl FilterDnsApp {
         }
     }
 
-    fn apply_server_doh(&mut self, server_id: &str) {
+    fn apply_server_doh(&mut self, ctx: &egui::Context, server_id: &str) {
         let Some(adapter) = self.selected_adapter.clone() else {
             self.set_status("No network adapter selected", true);
             return;
@@ -394,7 +398,7 @@ impl FilterDnsApp {
             return;
         };
         let Some(doh) = &srv.doh else {
-            self.apply_server_plain(server_id);
+            self.apply_server_plain(ctx, server_id);
             return;
         };
         match self.sys.apply_doh_dns(
@@ -404,7 +408,7 @@ impl FilterDnsApp {
             srv.secondary_ip.as_deref(),
         ) {
             Ok(()) => {
-                self.refresh_adapters_async();
+                self.refresh_adapters_async(ctx);
                 self.set_status(
                     format!(
                         "Applied Win11 DoH {} ({}) to {adapter}",
@@ -417,7 +421,7 @@ impl FilterDnsApp {
         }
     }
 
-    fn apply_best(&mut self) {
+    fn apply_best(&mut self, ctx: &egui::Context) {
         let best = self
             .results
             .values()
@@ -439,8 +443,8 @@ impl FilterDnsApp {
 
         match best.recommended {
             RecommendedApply::LocalProxy => self.start_proxy_with(&best.server_id),
-            RecommendedApply::Win11DoH => self.apply_server_doh(&best.server_id),
-            _ => self.apply_server_plain(&best.server_id),
+            RecommendedApply::Win11DoH => self.apply_server_doh(ctx, &best.server_id),
+            _ => self.apply_server_plain(ctx, &best.server_id),
         }
     }
 
@@ -519,7 +523,7 @@ impl FilterDnsApp {
         });
     }
 
-    fn restore_rollback_state(&mut self, rb: &RollbackState) {
+    fn restore_rollback_state(&mut self, ctx: Option<&egui::Context>, rb: &RollbackState) {
         let res = if rb.was_dhcp || rb.previous_servers.is_empty() {
             self.sys.restore_dhcp(&rb.adapter_name)
         } else {
@@ -531,7 +535,9 @@ impl FilterDnsApp {
         match res {
             Ok(()) => {
                 clear_rollback();
-                self.refresh_adapters_async();
+                if let Some(c) = ctx {
+                    self.refresh_adapters_async(c);
+                }
                 self.set_status(
                     format!("Restored previous DNS on {}", rb.adapter_name),
                     false,
@@ -541,9 +547,9 @@ impl FilterDnsApp {
         }
     }
 
-    fn restore_proxy_rollback(&mut self) {
+    fn restore_proxy_rollback(&mut self, ctx: &egui::Context) {
         if let Some(rb) = self.active_proxy_rollback.take() {
-            self.restore_rollback_state(&rb);
+            self.restore_rollback_state(Some(ctx), &rb);
         }
     }
 
@@ -617,7 +623,7 @@ impl FilterDnsApp {
                         )
                         .clicked()
                     {
-                        self.refresh_adapters_async();
+                        self.refresh_adapters_async(ctx);
                     }
 
                     // Truncated current DNS readout so long lists never overlap right controls
@@ -661,7 +667,7 @@ impl FilterDnsApp {
                                 match self.sys.restore_dhcp(&ad) {
                                     Ok(()) => {
                                         clear_rollback();
-                                        self.refresh_adapters_async();
+                                        self.refresh_adapters_async(ctx);
                                         self.set_status(format!("Restored DHCP on {ad}"), false);
                                     }
                                     Err(e) => self.set_status(e, true),
@@ -814,75 +820,72 @@ impl FilterDnsApp {
                     ui.add_space(2.0);
                 }
 
-                // Bottom-pinned status card — inner layout MUST switch back to top_down!
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    egui::Frame::new()
-                        .fill(p.surface)
-                        .stroke(Stroke::new(1.0_f32, p.border))
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(egui::Margin::same(12))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
-                                if proxy_running {
-                                    ui.horizontal(|ui| {
-                                        status_dot(ui, p.teal, 3.5);
-                                        ui.label(
-                                            RichText::new("Proxy active")
-                                                .size(12.0)
-                                                .strong()
-                                                .color(p.teal),
-                                        );
-                                    });
-                                    ui.add_space(2.0);
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{} queries served",
-                                            self.proxy_stats.total_queries.load(Ordering::Relaxed)
-                                        ))
-                                        .monospace()
-                                        .size(11.0)
-                                        .color(p.text_muted),
-                                    );
-                                    ui.add_space(6.0);
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new("Stop proxy").size(11.5),
-                                            )
-                                            .min_size(vec2(ui.available_width(), 26.0)),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.stop_proxy();
-                                    }
-                                } else {
-                                    ui.label(
-                                        RichText::new("Active region")
-                                            .size(11.0)
-                                            .color(p.text_subtle),
-                                    );
-                                    ui.add_space(2.0);
-                                    ui.label(
-                                        RichText::new(self.config.selected_region_id.label())
-                                            .size(13.5)
-                                            .strong()
-                                            .color(p.text),
-                                    );
-                                    ui.add_space(2.0);
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{} resolvers loaded",
-                                            self.all_servers().len()
-                                        ))
-                                        .monospace()
-                                        .size(11.0)
-                                        .color(p.text_muted),
-                                    );
-                                }
+                // Bottom-pinned status card using explicit spacer in normal top_down layout
+                let card_h = if proxy_running { 104.0 } else { 88.0 };
+                let gap = (ui.available_height() - card_h).max(12.0);
+                ui.add_space(gap);
+                egui::Frame::new()
+                    .fill(p.surface)
+                    .stroke(Stroke::new(1.0_f32, p.border))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(egui::Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        if proxy_running {
+                            ui.horizontal(|ui| {
+                                status_dot(ui, p.teal, 3.5);
+                                ui.label(
+                                    RichText::new("Proxy active")
+                                        .size(12.0)
+                                        .strong()
+                                        .color(p.teal),
+                                );
                             });
-                        });
-                });
+                            ui.add_space(2.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} queries served",
+                                    self.proxy_stats.total_queries.load(Ordering::Relaxed)
+                                ))
+                                .monospace()
+                                .size(11.0)
+                                .color(p.text_muted),
+                            );
+                            ui.add_space(6.0);
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new("Stop proxy").size(11.5))
+                                        .min_size(vec2(ui.available_width(), 26.0)),
+                                )
+                                .clicked()
+                            {
+                                self.stop_proxy();
+                            }
+                        } else {
+                            ui.label(
+                                RichText::new("Active region")
+                                    .size(11.0)
+                                    .color(p.text_subtle),
+                            );
+                            ui.add_space(2.0);
+                            ui.label(
+                                RichText::new(self.config.selected_region_id.label())
+                                    .size(13.5)
+                                    .strong()
+                                    .color(p.text),
+                            );
+                            ui.add_space(2.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} resolvers loaded",
+                                    self.all_servers().len()
+                                ))
+                                .monospace()
+                                .size(11.0)
+                                .color(p.text_muted),
+                            );
+                        }
+                    });
             });
     }
 }
@@ -915,7 +918,7 @@ impl eframe::App for FilterDnsApp {
                             .color(p.amber),
                         );
                         if ui.small_button("Restore now").clicked() {
-                            self.restore_rollback_state(&rb);
+                            self.restore_rollback_state(Some(ctx), &rb);
                             self.stale_rollback = None;
                         }
                         if ui.small_button("Dismiss").clicked() {
@@ -968,7 +971,7 @@ impl eframe::App for FilterDnsApp {
                     if close_drawer {
                         self.selected_server_id = None;
                     }
-                    self.handle_scanner_action(insp_action);
+                    self.handle_scanner_action(ctx, insp_action);
                 }
             }
         }
@@ -993,7 +996,7 @@ impl eframe::App for FilterDnsApp {
                         &self.selected_server_id,
                         &p,
                     );
-                    self.handle_scanner_action(action);
+                    self.handle_scanner_action(ctx, action);
                 }
                 NavTab::Proxy => {
                     let servers = self.all_servers();
@@ -1053,14 +1056,14 @@ impl eframe::App for FilterDnsApp {
             self.rt.block_on(handle.stop());
         }
         if let Some(rb) = self.active_proxy_rollback.take() {
-            self.restore_rollback_state(&rb);
+            self.restore_rollback_state(None, &rb);
         }
         let _ = save_config(&self.config);
     }
 }
 
 impl FilterDnsApp {
-    fn handle_scanner_action(&mut self, action: ScannerAction) {
+    fn handle_scanner_action(&mut self, ctx: &egui::Context, action: ScannerAction) {
         match action {
             ScannerAction::None => {}
             ScannerAction::StartScan => self.start_scan(),
@@ -1073,9 +1076,9 @@ impl FilterDnsApp {
             ScannerAction::SelectServer(id) => {
                 self.selected_server_id = Some(id);
             }
-            ScannerAction::ApplyBest => self.apply_best(),
-            ScannerAction::ApplyPlain(id) => self.apply_server_plain(&id),
-            ScannerAction::ApplyDoh(id) => self.apply_server_doh(&id),
+            ScannerAction::ApplyBest => self.apply_best(ctx),
+            ScannerAction::ApplyPlain(id) => self.apply_server_plain(ctx, &id),
+            ScannerAction::ApplyDoh(id) => self.apply_server_doh(ctx, &id),
             ScannerAction::StartProxyWith(id) => self.start_proxy_with(&id),
         }
     }

@@ -127,7 +127,10 @@ pub fn show_settings_view(
             .inner_margin(egui::Margin::same(20))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal_centered(|ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 30.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
                     ui.label(
                         RichText::new("Region profile")
                             .size(14.5)
